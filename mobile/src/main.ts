@@ -57,12 +57,19 @@ export function go(k: string) {
   render();
 }
 
-/** A screen pushed on top (iOS/Android style), with a back arrow. */
+/** A screen pushed on top (iOS/Android style), with a back arrow. The phone's back gesture closes it too. */
 export function push(body: HTMLElement, title: string) {
-  const page = h("div", { class: "page pushed" },
-    h("header", { class: "bar-top" }, h("button", { class: "back", "aria-label": "Back", onclick: () => page.remove() }, icon("chevron-left", 24), "Back"), h("span", { class: "title-sm" }, title)),
+  const close = () => { page.remove(); opener?.focus(); };
+  const opener = document.activeElement as HTMLElement | null;
+  const back = h("button", { class: "back", "aria-label": "Back", onclick: () => history.back() }, icon("chevron-left", 24), "Back");
+  const page = h("div", { class: "page pushed", role: "dialog", "aria-label": title },
+    h("header", { class: "bar-top" }, back, h("span", { class: "title-sm" }, title)),
     h("main", {}, body));
   document.body.append(page);
+  history.pushState({ pushed: true }, "");
+  const pop = () => { window.removeEventListener("popstate", pop); close(); };
+  window.addEventListener("popstate", pop);
+  back.focus();
 }
 
 function render() {
@@ -72,15 +79,18 @@ function render() {
       h("header", { class: "large" }, h("h1", {}, TITLES[current]), sample ? h("span", { class: "tag" }, "Sample") : null),
       h("main", {}, screen(current))),
     h("nav", { class: "tabbar", "aria-label": "Sections" }, ...TABS.map(([k, ic, label]) =>
-      h("button", { class: `tab ${k === current ? "on" : ""} ${k === "snap" ? "snap" : ""}`, "aria-label": label, onclick: () => go(k) },
+      h("button", { class: `tab ${k === current ? "on" : ""} ${k === "snap" ? "snap" : ""}`, "aria-label": label, "aria-current": k === current ? "page" : null, onclick: () => go(k) },
         h("span", { class: "ic" }, icon(ic, k === "snap" ? 26 : 22), k === "needs" && badge ? h("i", { class: "dot" }, String(badge)) : null),
         h("span", { class: "lbl" }, label)))));
 }
 
 async function show(file: Uint8Array, k: PhoneKey) {
-  snapshot = JSON.parse(new TextDecoder().decode(await open(k, file, SUMMARY)));
+  const s = JSON.parse(new TextDecoder().decode(await open(k, file, SUMMARY))) as Snapshot;
+  if (s.version !== 1 || !s.today || !s.why || !s.spending) throw new Error("This summary is from a newer LifeThrift. Update the app on this phone.");
+  snapshot = { ...s, needs: s.needs ?? [], recent: s.recent ?? [] };
   key = k;
   sample = false;
+  current = "today";
   render();
 }
 
@@ -92,15 +102,16 @@ function pickFile() {
     const f = inp.files?.[0];
     inp.remove();
     if (!f) return;
-    const b = new Uint8Array(await f.arrayBuffer());
     try {
-      if (peek(b).kind !== SUMMARY) throw new Error("That's a receipt file. Pick LifeThrift.ltphone.");
+      // Check the header before reading a possibly large wrong file.
+      if (peek(new Uint8Array(await f.slice(0, 64).arrayBuffer())).kind !== SUMMARY) throw new Error("That's a receipt file. Pick LifeThrift.ltphone.");
+      if (f.size > 20 * 1024 * 1024) throw new Error("That file is too big to be a summary.");
     } catch (e) {
-      return toast(String((e as Error).message));
+      return toast((e as Error).message);
     }
-    await store.putFile(b);
+    const b = new Uint8Array(await f.arrayBuffer());
     if (key && sameSalt(key, peek(b))) {
-      try { await show(b, key); return toast("Updated"); } catch { /* fall through to passphrase */ }
+      try { await show(b, key); await store.putFile(b); return toast("Updated"); } catch { /* fall through to passphrase */ }
     }
     lockScreen(b);
   });
@@ -130,18 +141,20 @@ function welcome() {
 }
 
 function lockScreen(file: Uint8Array) {
-  const inp = h("input", { type: "password", placeholder: "Phone passphrase", autocomplete: "current-password" }) as HTMLInputElement;
+  const inp = h("input", { type: "password", placeholder: "Phone passphrase", "aria-label": "Phone passphrase", autocomplete: "current-password" }) as HTMLInputElement;
   const remember = h("input", { type: "checkbox", checked: true }) as HTMLInputElement;
   const err = h("p", { class: "warn small", role: "alert" });
   const btn = h("button", { class: "primary" }, "Open") as HTMLButtonElement;
   const go_ = async () => {
+    if (btn.disabled) return;
     if (!inp.value) { err.textContent = "Type your phone passphrase"; return; }
     btn.disabled = true; btn.textContent = "Opening…"; err.textContent = "";
     try {
       const hd = peek(file);
       const k = await derive(inp.value, hd.salt, hd.iterations);
       await show(file, k);
-      if (remember.checked) await store.putKey(k);
+      await store.putFile(file);
+      if (remember.checked) await store.putKey(k); else await store.forgetKey();
     } catch (e) {
       err.textContent = (e as Error).message === "wrong passphrase" ? "That passphrase doesn't open it" : (e as Error).message;
       btn.disabled = false; btn.textContent = "Open";
@@ -170,5 +183,7 @@ async function start() {
   lockScreen(file);
 }
 
+// Opens without a connection once it has been opened once (not in dev, where files change).
+if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("./sw.js").catch(() => {});
 try { document.documentElement.dataset.theme = localStorage.getItem("theme") ?? "light"; } catch { /* private mode */ }
 start();

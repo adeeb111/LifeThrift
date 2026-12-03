@@ -96,3 +96,7 @@ h2 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 22px 4px 8p
 header.large { display: flex; align-items: baseline; justify-content: space-between; }
 .toast { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--text); color: var(--panel); padding: 10px 16px; border-radius: 12px; font-size: 14px; z-index: 50; max-width: 90vw; }
 .empty .primary { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; padding: 12px 18px; border-radius: 14px; background: var(--accent); color: var(--panel); font-weight: 600; }
+.grow { overflow-wrap: anywhere; }
+.tag.downloaded, .tag.bad { color: var(--warn); }
+.save-row { display: flex; justify-content: center; margin: 8px 0; }
+.save-row .primary { display: inline-flex; align-items: center; gap: 6px; padding: 12px 18px; border-radius: 14px; background: var(--accent); color: var(--panel); font-weight: 600; }

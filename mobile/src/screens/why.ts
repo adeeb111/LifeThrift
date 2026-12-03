@@ -22,7 +22,7 @@ export default function why(s: Snapshot): HTMLElement {
         h("div", { class: "shop" }, h("span", { class: "grow" }, sh.name, h("div", { class: "small muted" }, sh.visits)), h("b", { class: sh.delta.minor > 0 ? "warn" : "good" }, signed(sh.delta)))));
       const up = r.delta.minor > 0;
       return h("div", {},
-        h("button", { class: "list-row", onclick: () => { shops.hidden = !shops.hidden; } },
+        h("button", { class: "list-row", "aria-expanded": "false", onclick: (e: Event) => { shops.hidden = !shops.hidden; (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(!shops.hidden)); } },
           h("span", { class: "muted" }, icon(ic)),
           h("span", { class: "grow" }, label, h("div", { class: `bar ${up ? "warn" : "good"}` }, h("i", { style: `width:${(Math.abs(r.delta.minor) / max) * 100}%` }))),
           h("b", { class: up ? "warn" : "good" }, signed(r.delta))),

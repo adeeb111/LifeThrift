@@ -10,8 +10,38 @@ use std::str::FromStr;
 use crate::error::{CoreError, Result};
 
 /// ISO 4217 code. Exponent = number of minor-unit digits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
+/// Written as its code ("CAD"); older vault data wrote three numbers, which still reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Currency([u8; 3]);
+
+impl Serialize for Currency {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.code())
+    }
+}
+
+impl<'de> Deserialize<'de> for Currency {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Currency;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a three-letter currency code")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Currency, E> {
+                Currency::new(v).map_err(E::custom)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Currency, A::Error> {
+                let mut b = [0u8; 3];
+                for x in b.iter_mut() {
+                    *x = a.next_element()?.ok_or_else(|| serde::de::Error::custom("short currency"))?;
+                }
+                Currency::new(std::str::from_utf8(&b).map_err(serde::de::Error::custom)?).map_err(serde::de::Error::custom)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
 
 impl Currency {
     pub const CAD: Currency = Currency(*b"CAD");
@@ -234,3 +264,17 @@ pub fn sum(items: impl IntoIterator<Item = Money>, currency: Currency) -> Result
         .into_iter()
         .try_fold(Money::zero(currency), |acc, m| acc.checked_add(m))
 }
+
+#[cfg(test)]
+mod currency_serde {
+    use super::*;
+    #[test]
+    fn written_as_code_and_old_form_still_reads() {
+        let m = Money::from_minor(5, Currency::CAD);
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"minor":5,"currency":"CAD"}"#);
+        let old: Money = serde_json::from_str(r#"{"minor":5,"currency":[67,65,68]}"#).unwrap();
+        assert_eq!(old, m);
+        assert!(serde_json::from_str::<Currency>(r#""ca""#).is_err());
+    }
+}
+

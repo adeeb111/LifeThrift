@@ -215,6 +215,17 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         _ => {}
     }
 
+    // The phone key's stretching takes a moment: do it before taking the session lock.
+    let phone_key = match (method.as_str(), args["passphrase"].as_str()) {
+        ("phone_set", Some(p)) => {
+            if p.chars().count() < 12 {
+                return Err("use at least 12 characters: this file sits in your cloud".into());
+            }
+            Some(lt_crypto::phone::PhoneKey::new(p))
+        }
+        _ => None,
+    };
+
     let mut guard = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let sess = guard.as_mut().ok_or("locked")?;
     let v = &mut sess.vault;
@@ -871,12 +882,12 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         // ---------- phone link (a shared folder; see phone.rs)
         "phone_get" => {
             let f = crate::phone::folder(v);
-            let received: Vec<String> = v.meta_get("phone_received").ok().flatten().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default();
             Ok(json!({
                 "folder": f.as_ref().map(|d| d.to_string_lossy().to_string()),
                 "on": f.is_some() && crate::phone::key(v).is_some(),
                 "written": v.meta_get("phone_written").ok().flatten().filter(|x| !x.is_empty()),
-                "received": received.len(),
+                "received": v.meta_get("phone_received_total").ok().flatten().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0),
+                "unreadable": crate::phone::unreadable(v),
                 "file": crate::phone::SUMMARY,
             }))
         }
@@ -886,13 +897,16 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 if !d.is_dir() {
                     return Err("pick a folder that exists".into());
                 }
+                if let Some(old) = crate::phone::folder(v).filter(|o| *o != d) {
+                    crate::phone::clear_folder(&old);
+                }
                 v.meta_set("phone_folder", &d.to_string_lossy()).map_err(s)?;
             }
-            if let Some(p) = args["passphrase"].as_str() {
-                if p.chars().count() < 8 {
-                    return Err("use at least 8 characters".into());
+            if let Some(k) = phone_key {
+                // Photos the phone sealed before it learns the new passphrase still open with the old key.
+                if let Some(old) = v.meta_get("phone_key").ok().flatten().filter(|x| !x.is_empty()) {
+                    v.meta_set("phone_key_old", &old).map_err(s)?;
                 }
-                let k = lt_crypto::phone::PhoneKey::new(p);
                 v.meta_set("phone_key", &k.to_hex()).map_err(s)?;
                 let _ = v.meta_set("phone_bad", "");
             }
