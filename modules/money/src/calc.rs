@@ -239,6 +239,12 @@ fn kind_from(s: &str) -> AccountKind {
             let mut amts: Vec<i64> = list.iter().map(|x| x.1).collect();
             amts.sort();
             let typical = amts[amts.len() / 2];
+            // A bill costs about the same each time; a grocery store doesn't. Most charges
+            // must be within 15% (or $2) of the usual amount to count as repeating.
+            let near = amts.iter().filter(|a| (**a - typical).abs() <= (typical.abs() * 15 / 100).max(200)).count();
+            if near * 10 < amts.len() * 7 {
+                continue;
+            }
             let n = list.len();
             let cur = Currency::new(&list[n - 1].2)?;
             out.push(Recurring {

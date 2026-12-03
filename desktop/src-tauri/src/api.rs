@@ -258,17 +258,18 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         "features" => to_json(v.features().map_err(s)?),
         // Which pages have something to show. The sidebar hides the rest behind "Show all".
         "nav_state" => {
+            let on = |m: &str| v.enabled(m).unwrap_or(true);
             let has = |sql: &str| v.conn().query_row(sql, [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
-            let txns = has("SELECT EXISTS(SELECT 1 FROM txn)");
+            let txns = on("money") && has("SELECT EXISTS(SELECT 1 FROM txn)");
             Ok(json!({
                 "spending": txns,
-                "money": txns || has("SELECT EXISTS(SELECT 1 FROM account)"),
-                "groceries": has("SELECT EXISTS(SELECT 1 FROM receipt)"),
+                "money": txns || (on("money") && has("SELECT EXISTS(SELECT 1 FROM account)")),
+                "groceries": on("capture") && (has("SELECT EXISTS(SELECT 1 FROM receipt)")),
                 "home": has(&format!("SELECT EXISTS(SELECT 1 FROM txn t JOIN category c ON c.id = t.category_id WHERE c.name = '{}')", lt_money::remit::CATEGORY)),
-                "invest": has("SELECT EXISTS(SELECT 1 FROM trade)") || has("SELECT EXISTS(SELECT 1 FROM watch_item)"),
-                "household": has("SELECT EXISTS(SELECT 1 FROM asset)") || has("SELECT EXISTS(SELECT 1 FROM obligation)"),
-                "radar": has("SELECT EXISTS(SELECT 1 FROM alert)"),
-                "tax": txns || has("SELECT EXISTS(SELECT 1 FROM tax_room)") || has("SELECT EXISTS(SELECT 1 FROM tax_setting)"),
+                "invest": on("invest") && (has("SELECT EXISTS(SELECT 1 FROM trade)") || has("SELECT EXISTS(SELECT 1 FROM watch_item)")),
+                "household": on("household") && (has("SELECT EXISTS(SELECT 1 FROM asset)") || has("SELECT EXISTS(SELECT 1 FROM obligation)")),
+                "radar": on("radar") && (has("SELECT EXISTS(SELECT 1 FROM alert)")),
+                "tax": on("tax") && (txns || has("SELECT EXISTS(SELECT 1 FROM tax_room)") || has("SELECT EXISTS(SELECT 1 FROM tax_setting)")),
             }))
         }
         "remember" => {
@@ -280,7 +281,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             Ok(json!(true))
         }
         "change_passphrase" => {
-            session::change_passphrase(sess, text(&args, "new")?)?;
+            session::change_passphrase(sess, text(&args, "current")?, text(&args, "new")?)?;
             Ok(json!(true))
         }
         "settings_get" => Ok(json!({
@@ -366,7 +367,13 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         }
 
         // ---------- money
-        "accounts" => to_json(lt_money::account_balances(v, t).map_err(s)?),
+        // A module that's switched off shows nothing anywhere, not just on its own page.
+        "accounts" => {
+            if !v.enabled(lt_money::KEY).map_err(s)? {
+                return Ok(json!([]));
+            }
+            to_json(lt_money::account_balances(v, t).map_err(s)?)
+        }
         "categories" => {
             let mut st = v.conn().prepare("SELECT id,name,kind FROM category ORDER BY kind, name").map_err(s)?;
             let rows: Vec<Value> = st.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?}))).map_err(s)?.filter_map(|r| r.ok()).collect();
@@ -443,7 +450,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 Some(a) => v.conn().query_row("SELECT kind FROM account WHERE id=?1", [a], |r| r.get::<_, String>(0)).map(|k| k == "credit_card" || k == "line_of_credit").unwrap_or(false),
                 None => false,
             };
-            let extra = json!({ "currency": account_cur, "preset": args["preset"], "mapping": args["mapping"], "charges_positive": is_card });
+            let extra = json!({ "currency": account_cur, "preset": args["preset"], "mapping": args["mapping"], "charges_positive": is_card && args["mapping"].is_null() });
             match k {
                 "pdf" => Ok(json!({ "kind": "pdf", "preview": worker::run("statement", &path, &extra)? })),
                 "png" | "jpeg" | "heic" | "webp" | "tiff" => Ok(json!({ "kind": "screenshot", "preview": worker::run("statement", &path, &extra)? })),
@@ -545,12 +552,15 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 )
                 .map_err(s)?;
             let document_id = if out.skipped_duplicates == 1 { out.message.clone().unwrap_or(doc_id) } else { doc_id };
-            Ok(json!({ "document_id": document_id, "duplicate": out.skipped_duplicates == 1, "draft": parsed["draft"], "lines": parsed["lines"] }))
+            let existing: Option<String> = v.conn().query_row("SELECT id FROM receipt WHERE document_id=?1", [&document_id], |q| q.get(0)).ok();
+            Ok(json!({ "document_id": document_id, "duplicate": out.skipped_duplicates == 1, "existing_receipt": existing, "draft": parsed["draft"], "lines": parsed["lines"] }))
         }
         "receipt_save" => {
             let mut r: lt_capture::Receipt = serde_json::from_value(arg(&args, "receipt")?.clone()).map_err(s)?;
             if r.id.is_empty() {
-                r.id = lt_core::new_id();
+                // The same file read again updates its receipt instead of adding a second one.
+                let existing: Option<String> = r.document_id.as_ref().and_then(|d| v.conn().query_row("SELECT id FROM receipt WHERE document_id=?1", [d], |q| q.get(0)).ok());
+                r.id = existing.unwrap_or_else(lt_core::new_id);
             }
             for l in r.lines.iter_mut() {
                 // Always re-derive: your item renames apply to new receipts too.
@@ -906,6 +916,9 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 "written": v.meta_get("phone_written").ok().flatten().filter(|x| !x.is_empty()),
                 "received": v.meta_get("phone_received_total").ok().flatten().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0),
                 "unreadable": crate::phone::unreadable(v),
+                "folder_ok": f.as_ref().is_some_and(|d| d.is_dir()),
+                "error": crate::phone::last_error(),
+                "app_url": "https://adeeb111.github.io/LifeThrift/",
                 "file": crate::phone::SUMMARY,
             }))
         }
@@ -922,9 +935,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             }
             if let Some(k) = phone_key {
                 // Photos the phone sealed before it learns the new passphrase still open with the old key.
-                if let Some(old) = v.meta_get("phone_key").ok().flatten().filter(|x| !x.is_empty()) {
-                    v.meta_set("phone_key_old", &old).map_err(s)?;
-                }
+                crate::phone::retire_key(v);
                 v.meta_set("phone_key", &k.to_hex()).map_err(s)?;
                 let _ = v.meta_set("phone_bad", "");
             }
@@ -933,6 +944,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             }
             Ok(json!({ "written": crate::phone::write(v, true)? }))
         }
+        "phone_set_aside" => Ok(json!({ "moved": crate::phone::set_aside_unreadable(v) })),
         "phone_update" => Ok(json!({ "written": crate::phone::write(v, true)? })),
         "phone_off" => {
             crate::phone::off(v);
@@ -1230,21 +1242,22 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 .conn()
                 .prepare(
                     "SELECT t.posted_on,a.name,COALESCE(t.counterparty,''),COALESCE(t.memo,''),COALESCE(c.name,''),t.amount_minor,t.currency,t.status,t.transfer_group IS NOT NULL
-                     FROM txn t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id WHERE t.posted_on BETWEEN ?1 AND ?2 ORDER BY t.posted_on",
+                     FROM txn t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id WHERE t.posted_on BETWEEN ?1 AND ?2 AND (?3 OR t.status!='void') ORDER BY t.posted_on",
                 )
                 .map_err(s)?;
-            let mut rows = st.query(rusqlite::params![from.to_string(), to.to_string()]).map_err(s)?;
+            // Removed lines are left out unless asked for, so summing the amount column gives the real total.
+            let mut rows = st.query(rusqlite::params![from.to_string(), to.to_string(), args["include_void"] == true]).map_err(s)?;
             while let Some(r) = rows.next().map_err(s)? {
                 let cur: String = r.get(6).map_err(s)?;
                 let amt = Money::from_minor(r.get(5).map_err(s)?, Currency::new(&cur).unwrap_or(Currency::CAD));
                 // Guard against spreadsheet formula injection in payee/memo text.
-                let safe = |x: String| if x.starts_with(['=', '+', '-', '@']) { format!("'{x}") } else { x };
+                let safe = |x: String| if x.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{x}") } else { x };
                 w.write_record([
                     r.get::<_, String>(0).map_err(s)?,
                     safe(r.get(1).map_err(s)?),
                     safe(r.get(2).map_err(s)?),
                     safe(r.get(3).map_err(s)?),
-                    r.get::<_, String>(4).map_err(s)?,
+                    safe(r.get(4).map_err(s)?),
                     amt.to_decimal().to_string(),
                     cur,
                     r.get::<_, String>(7).map_err(s)?,

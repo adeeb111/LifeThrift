@@ -42,7 +42,7 @@ const section = (t: string) => h("h2", { class: "ov-sec" }, t);
 /* 1. Am I okay this month? */
 function month(p: any, buf: any): HTMLElement {
   if (!p.projected_income.minor && !p.spent_so_far.minor) {
-    return box(empty("Add a bank statement to see how your month is going"),
+    return box(empty("Nothing for this month yet. Add your latest statement to see how it is going"),
       h("button", { class: "btn primary", onclick: () => go("capture") }, icon("upload"), "Add a statement"));
   }
   const [label, ic] = VERDICT[p.status];
@@ -125,7 +125,10 @@ function longTerm(b: any, nw: any, ret: any, tax: any): HTMLElement {
     taxLine = line("tax", `Tax ${tax.year.year}`, h("span", { class: good ? "" : "warn" }, `${good ? "+" : "−"}${money({ minor: Math.abs(e.refund), currency: "CAD" }, { whole: true })}`),
       h("span", { class: "small muted" }, good ? "refund" : "to pay"), "tax");
   }
-  return box(worth, retire, taxLine);
+  const missing: string[] = b.net_worth.missing_fx ?? [];
+  const fx = missing.length ? h("div", { class: "note warn" }, icon("alert"), ` Left out: ${[...new Set(missing)].join(", ")}. No exchange rate yet. `,
+    h("button", { class: "btn ghost small", onclick: () => go("vault") }, "Update rates")) : null;
+  return box(worth, fx, retire, taxLine);
 }
 
 /* "Why did I spend more?" — the change in plain reasons, each one openable down to the bank line. */

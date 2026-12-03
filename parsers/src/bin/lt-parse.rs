@@ -43,8 +43,20 @@ fn run(args: &[String]) -> std::result::Result<Value, Box<dyn std::error::Error>
             })?
         }
         "bank_parse" => {
-            let mapping: bank_csv::Mapping = serde_json::from_value(extra["mapping"].clone())?;
-            serde_json::to_value(bank_csv::parse(&bytes, &mapping, cur, &name)?)?
+            let mut mapping: bank_csv::Mapping = serde_json::from_value(extra["mapping"].clone())?;
+            let mut out = bank_csv::parse(&bytes, &mapping, cur, &name)?;
+            // Card exports differ: some show purchases as positive. On a card most lines are
+            // purchases, so if most came out as money in, the file uses that style: flip it.
+            if extra["charges_positive"].as_bool().unwrap_or(false) {
+                if let bank_csv::AmountStyle::Signed { col } = mapping.amount {
+                    let ins = out.rows.iter().filter(|r| r.amount.minor > 0).count();
+                    if ins * 2 > out.rows.len() {
+                        mapping.amount = bank_csv::AmountStyle::SignedInverted { col };
+                        out = bank_csv::parse(&bytes, &mapping, cur, &name)?;
+                    }
+                }
+            }
+            serde_json::to_value(out)?
         }
         "ofx" => serde_json::to_value(ofx::parse(&bytes)?)?,
         // PDF bank statement (text layer) or a screenshot of a banking app.

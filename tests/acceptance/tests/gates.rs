@@ -108,9 +108,12 @@ fn receipt_card_and_card_payment_are_one_expense() {
     };
     v.execute(CaptureCmd::SaveReceipt { receipt: r }.into_command()).unwrap();
     let s = lt_capture::reconcile::find_matches(&mut v).unwrap();
-    let transfer = s.iter().find(|x| x.left_kind == "transfer").expect("card payment suggested as transfer");
+    // The card payment has exactly one partner, so it is linked as a transfer straight away.
+    assert!(!s.iter().any(|x| x.left_kind == "transfer"), "an obvious card payment is linked, not asked about");
+    let linked: i64 = v.conn().query_row("SELECT COUNT(*) FROM txn WHERE transfer_group IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(linked, 2);
     let rec = s.iter().find(|x| x.left_kind == "receipt").expect("receipt matched to charge");
-    for m in [transfer, rec] {
+    for m in [rec] {
         v.execute(CaptureCmd::ResolveMatch { left_kind: m.left_kind.clone(), left_id: m.left_id.clone(), right_kind: m.right_kind.clone(), right_id: m.right_id.clone(), accept: true }.into_command()).unwrap();
     }
     let flow = lt_money::cash_flow(&v, d("2026-11-01"), d("2026-11-30"), Currency::CAD).unwrap();

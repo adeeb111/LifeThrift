@@ -4,7 +4,7 @@ import { seal, RECEIPT } from "../lock";
 import { app_ } from "../main";
 
 // "shared": handed to the share sheet (Drive / OneDrive / Files); "downloaded": in this phone's Downloads.
-type Sent = { name: string; at: string; via?: "shared" | "downloaded" };
+type Sent = { name: string; at: string; via?: "shared" | "downloaded"; onPc?: boolean };
 const load = (): Sent[] => { try { return JSON.parse(localStorage.getItem("sent") ?? "[]"); } catch { return []; } };
 const keep = (x: Sent[]) => { try { localStorage.setItem("sent", JSON.stringify(x.slice(0, 30))); } catch { /* private mode */ } };
 
@@ -42,11 +42,14 @@ export default function snap(s: Snapshot): HTMLElement {
   const bad = new Set(s.unreadable ?? []);
   const sentBox = h("div", {});
   const action = h("div", { role: "status" }, h("p", { class: "hint center" }, icon("lock", 14), " Sealed here, then saved to your LifeThrift folder."));
+  // Once the PC has confirmed a receipt, remember it here: the PC's list is short and resets if the link is redone.
+  const seen = load();
+  if (seen.some((x) => got.has(x.name) && !x.onPc)) keep(seen.map((x) => (got.has(x.name) ? { ...x, onPc: true } : x)));
   const draw = () => {
     const sent = load();
     sentBox.replaceChildren(...(sent.length ? [h("h2", {}, "Sent"), h("div", { class: "group" }, ...sent.map((x) => {
-      const [cls, ic, label] = got.has(x.name) ? ["added", "check", "On PC"]
-        : bad.has(x.name) ? ["bad", "alert-triangle", "Won't open: snap again"]
+      const [cls, ic, label] = got.has(x.name) || x.onPc ? ["added", "check", "On PC"]
+        : bad.has(x.name) ? ["bad", "alert-triangle", "PC couldn't open it: snap again"]
         : x.via === "downloaded" ? ["downloaded", "folder", "In Downloads: move it"]
         : ["waiting", "clock", "Waiting for PC"];
       return h("div", { class: "list-row" },

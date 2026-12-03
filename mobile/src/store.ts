@@ -33,4 +33,8 @@ export const putFile = (b: Uint8Array) => run("readwrite", (s) => s.put(b, "file
 export const getKey = () => run<PhoneKey>("readonly", (s) => s.get("key"));
 export const putKey = (k: PhoneKey) => run("readwrite", (s) => s.put(k, "key"));
 export const forgetKey = () => run("readwrite", (s) => s.delete("key"));
+// A newer summary that hasn't been opened yet (the passphrase changed on the PC).
+export const getPending = () => run<Uint8Array>("readonly", (s) => s.get("pending"));
+export const putPending = (b: Uint8Array) => run("readwrite", (s) => s.put(b, "pending"));
+export const clearPending = () => run("readwrite", (s) => s.delete("pending"));
 export const forgetAll = () => run("readwrite", (s) => s.clear());

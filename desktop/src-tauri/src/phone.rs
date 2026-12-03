@@ -44,8 +44,24 @@ pub fn key(v: &Vault) -> Option<PhoneKey> {
 }
 
 /// The key before the last passphrase change: photos sealed before the phone heard about it still open.
-fn old_key(v: &Vault) -> Option<PhoneKey> {
-    v.meta_get("phone_key_old").ok().flatten().and_then(|k| PhoneKey::from_hex(&k).ok())
+fn old_keys(v: &Vault) -> Vec<PhoneKey> {
+    v.meta_get("phone_key_old").ok().flatten().unwrap_or_default().split(',').filter_map(|k| PhoneKey::from_hex(k.trim()).ok()).collect()
+}
+
+/// After a passphrase change, keep the last three keys: a phone that hasn't opened the
+/// new summary yet (or is two changes behind) keeps sealing with an older one.
+pub fn retire_key(v: &Vault) {
+    let Some(cur) = v.meta_get("phone_key").ok().flatten().filter(|x| !x.is_empty()) else { return };
+    let mut old: Vec<String> = v.meta_get("phone_key_old").ok().flatten().unwrap_or_default().split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    old.insert(0, cur);
+    old.truncate(3);
+    let _ = v.meta_set("phone_key_old", &old.join(","));
+}
+
+/// The last problem writing the summary (folder renamed, disk full…), for the PC's Phone card.
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+pub fn last_error() -> Option<String> {
+    LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn money(m: Money) -> String {
@@ -234,6 +250,8 @@ pub fn build(v: &Vault, t: NaiveDate) -> Result<Value, String> {
             "status": p.status, "left_at_end": p.projected_net, "safe_per_day": p.safe_per_day, "bills_left": p.bills_left,
             "buffer_days": buf.map(|b| b.days).unwrap_or(0), "saving_pct": p.savings_rate_pct, "spent": p.spent_so_far,
             "plan": p.projected_income, "day": p.day, "days_in_month": p.days_in_month, "low_data": p.low_data,
+            // Nothing imported yet this month: the phone says so instead of "Tight, $0 a day".
+            "empty": p.spent_so_far.minor == 0 && p.income_so_far.minor == 0 && p.projected_income.minor == 0,
         },
         "needs": needs,
         "why": { "this_label": w.this_label, "base_label": w.base_label, "this_total": w.this_total, "base_total": w.base_total, "reasons": reasons },
@@ -301,6 +319,7 @@ pub fn write(v: &Vault, force: bool) -> Result<bool, String> {
     let now = Instant::now();
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Last { checked: now, hash, seq, written: now });
     let _ = v.meta_set("phone_written", &Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
+    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(true)
 }
 
@@ -340,7 +359,7 @@ pub fn cycle(state: &crate::AppState) -> usize {
         let g = lock();
         let Some(s) = g.as_ref() else { return 0 };
         let (Some(dir), Some(k)) = (folder(&s.vault), key(&s.vault)) else { return 0 };
-        let keys: Vec<PhoneKey> = std::iter::once(k).chain(old_key(&s.vault)).collect();
+        let keys: Vec<PhoneKey> = std::iter::once(k).chain(old_keys(&s.vault)).collect();
         (dir, keys, list::<Vec<String>>(&s.vault, "phone_bad"), crate::api::base_currency(&s.vault), s.data_dir.clone())
     };
     let inbox = data_dir.join("inbox");
@@ -430,9 +449,25 @@ pub fn cycle(state: &crate::AppState) -> usize {
             b.drain(..b.len() - 200);
         }
         let _ = s.vault.meta_set("phone_bad", &serde_json::to_string(&b).unwrap_or_default());
+        changed(); // the phone should hear "won't open" now, not in five minutes
     }
-    let _ = write(&s.vault, false);
+    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = write(&s.vault, false).err();
     got
+}
+
+/// Receipt files no key opens are moved into a "LifeThrift unopened" subfolder:
+/// out of the way, but not deleted (they're still the person's photos).
+pub fn set_aside_unreadable(v: &Vault) -> usize {
+    let Some(dir) = folder(v) else { return 0 };
+    let aside = dir.join("LifeThrift unopened");
+    let mut n = 0;
+    for name in unreadable_names(v) {
+        if std::fs::create_dir_all(&aside).and_then(|_| std::fs::rename(dir.join(&name), aside.join(&name))).is_ok() {
+            n += 1;
+        }
+    }
+    changed();
+    n
 }
 
 /// Receipt files in the folder that no key opens (sealed with an older passphrase, or damaged).
@@ -503,6 +538,7 @@ pub fn off(v: &Vault) {
         let _ = v.meta_set(k, "");
     }
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[cfg(test)]

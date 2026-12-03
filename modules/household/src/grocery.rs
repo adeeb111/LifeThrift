@@ -101,7 +101,7 @@ fn lines(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> Result<Vec
     let mut st = v.conn().prepare(
         "SELECT r.purchased_on, r.merchant, r.id, COALESCE(l.product, LOWER(l.raw_text)), l.quantity, COALESCE(l.unit,'item'), l.amount_minor - l.discount_minor
          FROM receipt_line l JOIN receipt r ON r.id=l.receipt_id
-         WHERE r.review IN ('accepted','needs_review') AND r.currency=?3 AND r.purchased_on BETWEEN ?1 AND ?2",
+         WHERE r.review='accepted' AND r.currency=?3 AND r.purchased_on BETWEEN ?1 AND ?2",
     )?;
     let rows = st.query_map(params![from.to_string(), to.to_string(), cur.code()], |r| {
         Ok(Line {
