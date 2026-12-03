@@ -19,3 +19,5 @@ sha2.workspace = true
 hex.workspace = true
 base64 = "0.22"
 data-encoding = "2"
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }

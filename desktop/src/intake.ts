@@ -3,6 +3,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
 import { call } from "./api";
+import { go } from "./main";
 import { h, icon, toast } from "./ui";
 import { emailSummary, importFile } from "./pages/capture";
 
@@ -21,6 +22,10 @@ export function startIntake(isUnlocked: () => boolean) {
     const name = files[0].path.split(/[\\/]/).pop();
     toast(files.length === 1 ? `New file: ${name}` : `${files.length} new files in your folder`, false,
       { label: "Import", icon: "inbox", run: () => queue(files.map((f) => f.path)) });
+  }).catch(() => {});
+  // Receipts snapped on the phone: already read and waiting in review.
+  listen<number>("phone", (e) => {
+    toast(`${e.payload} receipt${e.payload > 1 ? "s" : ""} from your phone`, false, { label: "Review", icon: "receipt", run: () => go("capture") });
   }).catch(() => {});
   // Emails saved to Downloads from any mail app come in by themselves.
   listen<string[]>("inbox_email", async (e) => {

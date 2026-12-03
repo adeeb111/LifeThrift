@@ -6,6 +6,7 @@ mod api;
 mod backup;
 mod email;
 mod keys;
+mod phone;
 mod session;
 mod worker;
 

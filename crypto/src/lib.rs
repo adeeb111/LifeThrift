@@ -3,6 +3,8 @@
 //! X25519 (key agreement). Nothing custom. Needs an outside review before we call
 //! it production-grade; until then sync is labelled "preview" in the app.
 
+pub mod phone;
+
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
