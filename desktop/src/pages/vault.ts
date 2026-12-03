@@ -63,6 +63,43 @@ async function modules(body: HTMLElement, redo: () => void) {
   void redo;
 }
 
+/* Phone: a locked summary in a folder your cloud app syncs; receipts snapped on the phone come back the same way. */
+async function phoneCard(redo: () => void): Promise<HTMLElement> {
+  const p = await call("phone_get");
+  const ask = (title: string) => new Promise<string | null>((done) => {
+    const a = h("input", { type: "password", placeholder: "Phone passphrase", autocomplete: "new-password" }) as HTMLInputElement;
+    const b = h("input", { type: "password", placeholder: "Again", autocomplete: "new-password" }) as HTMLInputElement;
+    let got: string | null = null;
+    modal(title, h("div", {}, a, b, h("div", { class: "small muted", style: "margin-top:6px" }, icon("info"), " You type this on the phone. Use a different one from your vault passphrase.")),
+      [{ label: "Save", primary: true, run: () => {
+        if (a.value.length < 8) { toast("At least 8 characters", true); return false; }
+        if (a.value !== b.value) { toast("They don't match", true); return false; }
+        got = a.value;
+      } }]).then(() => done(got));
+    setTimeout(() => a.focus(), 50);
+  });
+  const run = async (args: any, msg: string) => { try { await call("phone_set", args); toast(msg); redo(); } catch (e) { toast(String(e), true); } };
+  if (!p.on) {
+    return card("Phone", "phone",
+      h("div", { class: "small muted" }, "Pick a folder your Google Drive, OneDrive, iCloud or Dropbox app syncs. Your phone opens a locked summary from it."),
+      h("button", { class: "btn primary", style: "margin-top:8px", onclick: async () => {
+        const folder = await pickFolder(); if (!folder) return;
+        const passphrase = await ask("Phone passphrase"); if (!passphrase) return;
+        await run({ folder, passphrase }, "Summary saved for your phone");
+      } }, icon("folder"), "Pick folder"));
+  }
+  const when = p.written ? new Date(p.written).toLocaleString("en-CA", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "not yet";
+  return card("Phone", "phone",
+    h("div", { class: "row" }, icon("folder"), h("span", { class: "grow", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: p.folder }, p.folder)),
+    h("div", { class: "row small muted" }, icon("refresh"), h("span", { class: "grow" }, `Updated ${when}`), p.received ? h("span", {}, icon("receipt"), ` ${p.received} from phone`) : null),
+    h("div", { class: "row", style: "margin-top:6px;flex-wrap:wrap" },
+      h("button", { class: "btn", onclick: () => run({}, "Updated") }, icon("refresh"), "Update now"),
+      h("button", { class: "btn ghost", onclick: async () => { const d = await pickFolder(); if (d) await run({ folder: d }, "Folder changed"); } }, icon("folder"), "Folder"),
+      h("button", { class: "btn ghost", onclick: async () => { const pw = await ask("New phone passphrase"); if (pw) await run({ passphrase: pw }, "Changed. Unlock the phone with the new one."); } }, icon("key"), "Passphrase"),
+      h("button", { class: "btn ghost", onclick: async () => { await call("phone_off"); toast("Phone link off; summary removed"); redo(); } }, icon("x"), "Turn off")),
+    h("div", { class: "small muted", style: "margin-top:6px" }, icon("lock"), ` Locked file: ${p.file}. Your cloud can't read it.`));
+}
+
 async function settings(body: HTMLElement, redo: () => void) {
   const s = await call("settings_get");
   const cur = h("select", {}, ...["CAD", "USD", "BDT", "EUR", "GBP", "INR"].map((c) => h("option", { value: c, selected: c === s.currency }, c)));
@@ -85,6 +122,7 @@ async function settings(body: HTMLElement, redo: () => void) {
         return h("label", { class: "row" }, sw, h("span", { class: "grow" }, "Pick up emails I save to Downloads"));
       })(),
       h("div", { class: "small muted" }, "Off by default. Only .eml / .msg saved after you turn it on. Nothing leaves this computer.")),
+    await phoneCard(redo),
     card("Price updates", "clock", pace, h("div", { class: "small muted", style: "margin-top:6px" }, "Only while markets are open and the app is running.")),
     card("Price services", "key", h("div", { class: "small muted" }, "Your own free key. LifeThrift has no server; prices come straight to you."),
       ...s.quote_keys.map((k: any) => {

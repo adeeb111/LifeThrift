@@ -142,6 +142,10 @@ pub fn start_folder_watch(app: AppHandle) {
         std::thread::sleep(std::time::Duration::from_secs(30));
         watch_downloads_for_email(&app);
         let state = app.state::<AppState>();
+        let from_phone = crate::phone::cycle(&state);
+        if from_phone > 0 {
+            let _ = app.emit("phone", from_phone);
+        }
         let (dir, since, mut seen) = {
             let guard = state.session.lock().unwrap_or_else(|e| e.into_inner());
             let Some(s) = guard.as_ref() else { continue };

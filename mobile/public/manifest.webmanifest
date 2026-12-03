@@ -1,0 +1,9 @@
+{
+  "name": "LifeThrift",
+  "short_name": "LifeThrift",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f6f5f1",
+  "theme_color": "#1c4a3c",
+  "icons": [{ "src": "logo.png", "sizes": "128x128", "type": "image/png" }]
+}

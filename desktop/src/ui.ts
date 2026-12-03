@@ -30,7 +30,7 @@ const ICONS: Record<string, IconNode> = {
   bank: I.Landmark, chart: I.ChartColumn, list: I.List, star: I.Star, settings: I.Settings, key: I.KeyRound,
   download: I.Download, sync: I.ArrowLeftRight, car: I.Car, cart: I.ShoppingCart, file: I.FileText,
   search: I.Search, clock: I.Clock, folder: I.FolderOpen, inbox: I.Inbox, gift: I.PiggyBank, copy: I.Copy, tag: I.Tag, edit: I.Pencil, info: I.Info, arrowUp: I.ArrowUpRight, arrowDown: I.ArrowDownRight,
-  piggy: I.PiggyBank, health: I.HeartPulse, shield: I.ShieldCheck, trendDown: I.TrendingDown, trendUp: I.TrendingUp, users: I.Users, globe: I.Globe, sliders: I.SlidersHorizontal, tax: I.Landmark, sunset: I.Sunset, heart: I.Heart, scale: I.Scale,
+  piggy: I.PiggyBank, health: I.HeartPulse, shield: I.ShieldCheck, trendDown: I.TrendingDown, trendUp: I.TrendingUp, users: I.Users, globe: I.Globe, sliders: I.SlidersHorizontal, tax: I.Landmark, sunset: I.Sunset, heart: I.Heart, scale: I.Scale, phone: I.Smartphone,
 };
 
 export function icon(name: string): SVGElement {

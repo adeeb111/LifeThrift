@@ -7,3 +7,5 @@ desktop/src-tauri/binaries/*
 *.ltdb
 *.ltbackup
 keys.json
+mobile/node_modules
+mobile/dist

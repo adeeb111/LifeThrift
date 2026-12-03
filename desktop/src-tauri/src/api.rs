@@ -33,7 +33,7 @@ fn currency(a: &Value) -> Currency {
     a.get("currency").and_then(|c| c.as_str()).and_then(|c| Currency::new(c).ok()).unwrap_or(Currency::CAD)
 }
 
-fn base_currency(v: &Vault) -> Currency {
+pub(crate) fn base_currency(v: &Vault) -> Currency {
     v.meta_get("base_currency").ok().flatten().and_then(|c| Currency::new(&c).ok()).unwrap_or(Currency::CAD)
 }
 
@@ -98,7 +98,7 @@ fn dir(state: &State<AppState>) -> Result<PathBuf, String> {
 }
 
 /// FX rates the user has fetched (Bank of Canada) or typed; kept in the vault.
-fn rates(v: &Vault) -> Vec<FxRate> {
+pub(crate) fn rates(v: &Vault) -> Vec<FxRate> {
     v.meta_get("fx_rates").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
@@ -868,6 +868,44 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         }
         "coverage" => to_json(lt_money::coverage::coverage(v, today(), args["months"].as_u64().unwrap_or(12).clamp(1, 36) as u32).map_err(s)?),
         // "Why did I spend more?": the change split into reasons that add up.
+        // ---------- phone link (a shared folder; see phone.rs)
+        "phone_get" => {
+            let f = crate::phone::folder(v);
+            let received: Vec<String> = v.meta_get("phone_received").ok().flatten().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default();
+            Ok(json!({
+                "folder": f.as_ref().map(|d| d.to_string_lossy().to_string()),
+                "on": f.is_some() && crate::phone::key(v).is_some(),
+                "written": v.meta_get("phone_written").ok().flatten().filter(|x| !x.is_empty()),
+                "received": received.len(),
+                "file": crate::phone::SUMMARY,
+            }))
+        }
+        "phone_set" => {
+            if let Some(f) = args["folder"].as_str() {
+                let d = PathBuf::from(f);
+                if !d.is_dir() {
+                    return Err("pick a folder that exists".into());
+                }
+                v.meta_set("phone_folder", &d.to_string_lossy()).map_err(s)?;
+            }
+            if let Some(p) = args["passphrase"].as_str() {
+                if p.chars().count() < 8 {
+                    return Err("use at least 8 characters".into());
+                }
+                let k = lt_crypto::phone::PhoneKey::new(p);
+                v.meta_set("phone_key", &k.to_hex()).map_err(s)?;
+                let _ = v.meta_set("phone_bad", "");
+            }
+            if crate::phone::folder(v).is_none() || crate::phone::key(v).is_none() {
+                return Ok(json!({ "written": false }));
+            }
+            Ok(json!({ "written": crate::phone::write(v, true)? }))
+        }
+        "phone_update" => Ok(json!({ "written": crate::phone::write(v, true)? })),
+        "phone_off" => {
+            crate::phone::off(v);
+            Ok(json!(true))
+        }
         "why" => to_json(lt_insights::why::why(v, t, base_currency(v)).map_err(s)?),
         "money_found" => {
             let cur = base_currency(v);
