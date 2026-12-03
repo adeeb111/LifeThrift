@@ -72,7 +72,7 @@ async function phoneCard(redo: () => void): Promise<HTMLElement> {
     let got: string | null = null;
     modal(title, h("div", {}, a, b, h("div", { class: "small muted", style: "margin-top:6px" }, icon("info"), " You type this on the phone. Use a different one from your vault passphrase.")),
       [{ label: "Save", primary: true, run: () => {
-        if (a.value.length < 8) { toast("At least 8 characters", true); return false; }
+        if (a.value.length < 12) { toast("At least 12 characters", true); return false; }
         if (a.value !== b.value) { toast("They don't match", true); return false; }
         got = a.value;
       } }]).then(() => done(got));
@@ -92,11 +92,12 @@ async function phoneCard(redo: () => void): Promise<HTMLElement> {
   return card("Phone", "phone",
     h("div", { class: "row" }, icon("folder"), h("span", { class: "grow", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: p.folder }, p.folder)),
     h("div", { class: "row small muted" }, icon("refresh"), h("span", { class: "grow" }, `Updated ${when}`), p.received ? h("span", {}, icon("receipt"), ` ${p.received} from phone`) : null),
+    p.unreadable ? h("div", { class: "note warn" }, icon("alert"), ` ${p.unreadable} phone receipt${p.unreadable > 1 ? "s" : ""} won't open. Sent before a passphrase change? Snap again.`) : null,
     h("div", { class: "row", style: "margin-top:6px;flex-wrap:wrap" },
-      h("button", { class: "btn", onclick: () => run({}, "Updated") }, icon("refresh"), "Update now"),
+      h("button", { class: "btn", onclick: async () => { try { await call("phone_update"); toast("Updated"); redo(); } catch (e) { toast(String(e), true); } } }, icon("refresh"), "Update now"),
       h("button", { class: "btn ghost", onclick: async () => { const d = await pickFolder(); if (d) await run({ folder: d }, "Folder changed"); } }, icon("folder"), "Folder"),
       h("button", { class: "btn ghost", onclick: async () => { const pw = await ask("New phone passphrase"); if (pw) await run({ passphrase: pw }, "Changed. Unlock the phone with the new one."); } }, icon("key"), "Passphrase"),
-      h("button", { class: "btn ghost", onclick: async () => { await call("phone_off"); toast("Phone link off; summary removed"); redo(); } }, icon("x"), "Turn off")),
+      h("button", { class: "btn ghost", onclick: async () => { try { await call("phone_off"); toast("Phone link off; summary removed"); redo(); } catch (e) { toast(String(e), true); } } }, icon("x"), "Turn off")),
     h("div", { class: "small muted", style: "margin-top:6px" }, icon("lock"), ` Locked file: ${p.file}. Your cloud can't read it.`));
 }
 

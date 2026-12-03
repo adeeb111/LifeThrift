@@ -19,7 +19,21 @@ const MAX_PHOTO: u64 = 20 * 1024 * 1024;
 /// How often the summary is refreshed while the app is open (sooner after a change).
 const EVERY: Duration = Duration::from_secs(5 * 60);
 
-static LAST: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+/// Rewritten at least this often even when nothing changed, so the phone can tell the PC is alive.
+const STILL_ALIVE: Duration = Duration::from_secs(24 * 3600);
+/// Photos read per pass, so a pile of them can't stall the folder watcher.
+const PER_PASS: usize = 5;
+
+/// Last check: when, the summary's hash, the vault's last command number, when it was written.
+struct Last {
+    checked: Instant,
+    hash: String,
+    seq: i64,
+    written: Instant,
+}
+static LAST: Mutex<Option<Last>> = Mutex::new(None);
+/// Size and time of each receipt file at the previous pass: a file is read only once it stops changing.
+static SEEN: Mutex<Option<std::collections::HashMap<String, (u64, i64)>>> = Mutex::new(None);
 
 pub fn folder(v: &Vault) -> Option<PathBuf> {
     v.meta_get("phone_folder").ok().flatten().filter(|d| !d.is_empty()).map(PathBuf::from)
@@ -29,10 +43,17 @@ pub fn key(v: &Vault) -> Option<PhoneKey> {
     v.meta_get("phone_key").ok().flatten().and_then(|k| PhoneKey::from_hex(&k).ok())
 }
 
+/// The key before the last passphrase change: photos sealed before the phone heard about it still open.
+fn old_key(v: &Vault) -> Option<PhoneKey> {
+    v.meta_get("phone_key_old").ok().flatten().and_then(|k| PhoneKey::from_hex(&k).ok())
+}
+
 fn money(m: Money) -> String {
     let neg = m.minor < 0;
     let a = m.minor.unsigned_abs();
-    let whole = (a / 100).to_string();
+    let e = m.currency.exponent();
+    let div = 10u64.pow(e);
+    let whole = (a / div).to_string();
     let mut grouped = String::new();
     for (i, c) in whole.chars().enumerate() {
         if i > 0 && (whole.len() - i) % 3 == 0 {
@@ -44,7 +65,8 @@ fn money(m: Money) -> String {
         "CAD" | "USD" => "$".to_string(),
         c => format!("{c} "),
     };
-    format!("{}{sym}{grouped}.{:02}", if neg { "−" } else { "" }, a % 100)
+    let frac = if e > 0 { format!(".{:0w$}", a % div, w = e as usize) } else { String::new() };
+    format!("{}{sym}{grouped}{frac}", if neg { "−" } else { "" })
 }
 
 /// The small, read-only summary the phone shows. Same shape as mobile/src/snapshot.ts.
@@ -89,7 +111,13 @@ pub fn build(v: &Vault, t: NaiveDate) -> Result<Value, String> {
 
     // Why: the same reasons as the PC, with the shop lines pre-worded.
     let w = lt_insights::why::why(v, t, cur).map_err(s)?;
-    let m0 = |minor: i64| money(Money::from_minor(minor, cur)).trim_end_matches(".00").to_string();
+    let m0 = |minor: i64| {
+        let full = money(Money::from_minor(minor, cur));
+        match full.split_once('.') {
+            Some((w, f)) if f.chars().all(|c| c == '0') => w.to_string(),
+            _ => full,
+        }
+    };
     let reasons: Vec<Value> = w
         .reasons
         .iter()
@@ -117,20 +145,60 @@ pub fn build(v: &Vault, t: NaiveDate) -> Result<Value, String> {
         })
         .collect();
 
-    // Spending this month: categories, each with its top shops.
-    let cats = lt_money::spending_by_category(v, first, t, cur).map_err(s)?;
-    let shops = lt_money::spending::merchants(v, first, t, cur, 200).unwrap_or_default();
-    let categories: Vec<Value> = cats
+    // Spending this month: categories, each with its top shops. Accounts in other
+    // currencies are converted with the rates kept on the PC (skipped if there's none).
+    let rates = crate::api::rates(v);
+    let mut currencies: Vec<String> = v
+        .conn()
+        .prepare("SELECT DISTINCT currency FROM txn WHERE posted_on BETWEEN ?1 AND ?2")
+        .and_then(|mut st| st.query_map([first.to_string(), t.to_string()], |r| r.get::<_, String>(0))?.collect())
+        .unwrap_or_default();
+    if !currencies.iter().any(|c| c == cur.code()) {
+        currencies.push(cur.code().into());
+    }
+    let mut by_cat: Vec<(String, i64)> = vec![];
+    let mut by_shop: Vec<(String, Option<String>, i64)> = vec![];
+    for code in &currencies {
+        let Ok(c) = Currency::new(code) else { continue };
+        let conv = |m: Money| -> Option<i64> {
+            if c == cur {
+                return Some(m.minor);
+            }
+            let r = rates.iter().filter(|r| r.from == c && r.to == cur && r.as_of <= t).max_by_key(|r| r.as_of)?;
+            m.convert(r, lt_core::Rounding::HalfEven).ok().map(|x| x.minor)
+        };
+        for k in lt_money::spending_by_category(v, first, t, c).map_err(s)? {
+            let Some(m) = conv(k.spent) else { continue };
+            match by_cat.iter_mut().find(|x| x.0 == k.name) {
+                Some(x) => x.1 += m,
+                None => by_cat.push((k.name, m)),
+            }
+        }
+        for m in lt_money::spending::merchants(v, first, t, c, 200).unwrap_or_default() {
+            let Some(x) = conv(m.total) else { continue };
+            match by_shop.iter_mut().find(|s| s.0 == m.name && s.1 == m.category) {
+                Some(s) => s.2 += x,
+                None => by_shop.push((m.name, m.category, x)),
+            }
+        }
+    }
+    by_cat.retain(|c| c.1 > 0);
+    by_cat.sort_by_key(|c| -c.1);
+    // Twelve rows at most; the rest is one "Other" row so the rows add up to the total.
+    if by_cat.len() > 12 {
+        let rest: i64 = by_cat[11..].iter().map(|c| c.1).sum();
+        by_cat.truncate(11);
+        by_cat.push(("Other".into(), rest));
+    }
+    let total: i64 = by_cat.iter().map(|c| c.1).sum();
+    let categories: Vec<Value> = by_cat
         .iter()
-        .filter(|c| c.spent.minor > 0)
-        .take(12)
-        .map(|c| {
-            let mut mine: Vec<_> = shops.iter().filter(|m| m.category.as_deref() == Some(c.name.as_str()) || (m.category.is_none() && c.name == "Uncategorized")).collect();
-            mine.sort_by_key(|m| -m.total.minor);
-            json!({ "name": c.name, "spent": c.spent, "shops": mine.iter().take(6).map(|m| json!({ "name": m.name, "spent": m.total })).collect::<Vec<_>>() })
+        .map(|(name, spent)| {
+            let mut mine: Vec<_> = by_shop.iter().filter(|m| m.1.as_deref() == Some(name.as_str()) || (m.1.is_none() && name == "Uncategorized")).collect();
+            mine.sort_by_key(|m| -m.2);
+            json!({ "name": name, "spent": Money::from_minor(*spent, cur), "shops": mine.iter().take(6).map(|m| json!({ "name": m.0, "spent": Money::from_minor(m.2, cur) })).collect::<Vec<_>>() })
         })
         .collect();
-    let total: i64 = cats.iter().map(|c| c.spent.minor).sum();
 
     // Last few bank lines, names cleaned the same way as the PC's lists.
     let al = lt_money::spending::aliases(v).unwrap_or_default();
@@ -161,7 +229,7 @@ pub fn build(v: &Vault, t: NaiveDate) -> Result<Value, String> {
     let received: Vec<String> = v.meta_get("phone_received").ok().flatten().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default();
     Ok(json!({
         "version": 1,
-        "made_at": Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "made_at": Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         "today": {
             "status": p.status, "left_at_end": p.projected_net, "safe_per_day": p.safe_per_day, "bills_left": p.bills_left,
             "buffer_days": buf.map(|b| b.days).unwrap_or(0), "saving_pct": p.savings_rate_pct, "spent": p.spent_so_far,
@@ -172,44 +240,75 @@ pub fn build(v: &Vault, t: NaiveDate) -> Result<Value, String> {
         "spending": { "label": format!("{} so far", t.format("%B")), "total": Money::from_minor(total, cur), "categories": categories },
         "recent": recent,
         "received": received,
+        "unreadable": unreadable_names(v),
     }))
 }
 
+fn last_seq(v: &Vault) -> i64 {
+    v.conn().query_row("SELECT COALESCE(MAX(seq),0) FROM audit_event", [], |r| r.get(0)).unwrap_or(0)
+}
+
 /// Write the summary if it changed (or `force`). Returns true when a file was written.
+/// Rebuilt only when the vault changed or every few minutes (day roll-over, bills
+/// coming due), never every pass: building it runs most of the Overview's sums.
 pub fn write(v: &Vault, force: bool) -> Result<bool, String> {
     let (Some(dir), Some(k)) = (folder(v), key(v)) else { return Ok(false) };
     if !dir.is_dir() {
         return Err("the phone folder isn't there any more".into());
     }
+    let target = dir.join(SUMMARY);
+    let seq = last_seq(v);
+    if !force && target.exists() {
+        let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = last.as_ref() {
+            if l.seq == seq && l.checked.elapsed() < EVERY {
+                return Ok(false);
+            }
+        }
+    }
     let mut snap = build(v, Local::now().date_naive())?;
     // Compare without the time stamp so an unchanged summary isn't re-uploaded every few minutes.
     let made = snap["made_at"].take();
     let hash = lt_parsers::sha256_hex(snap.to_string().as_bytes());
-    let target = dir.join(SUMMARY);
     {
-        let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if !force && target.exists() {
-            if let Some((at, h)) = last.as_ref() {
-                if *h == hash || at.elapsed() < EVERY {
-                    return Ok(false);
-                }
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = last.as_mut() {
+            if !force && target.exists() && l.hash == hash && l.written.elapsed() < STILL_ALIVE {
+                l.checked = Instant::now();
+                l.seq = seq;
+                return Ok(false);
             }
         }
     }
     snap["made_at"] = made;
     let sealed = phone::seal(&k, Kind::Summary, snap.to_string().as_bytes()).map_err(|e| e.to_string())?;
-    // Write then rename, so a sync app never uploads half a file.
+    // Write then rename, so a sync app never uploads half a file. A sync app can hold the
+    // old file open for a moment (Windows): try a few times, never leave the temp file behind.
     let tmp = dir.join(format!(".{SUMMARY}.tmp"));
     std::fs::write(&tmp, &sealed).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), hash));
+    let mut moved = std::fs::rename(&tmp, &target);
+    for _ in 0..4 {
+        if moved.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        moved = std::fs::rename(&tmp, &target);
+    }
+    if let Err(e) = moved {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("couldn't update the phone summary: {e}"));
+    }
+    let now = Instant::now();
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Last { checked: now, hash, seq, written: now });
     let _ = v.meta_set("phone_written", &Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
     Ok(true)
 }
 
-/// Next write happens on the next check, not in 5 minutes.
+/// Rebuild on the next pass (something the vault's command log doesn't show changed).
 pub fn changed() {
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let Some(l) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        l.seq = -1;
+    }
 }
 
 fn image_ext(b: &[u8]) -> Option<&'static str> {
@@ -233,37 +332,66 @@ fn list<T: serde::de::DeserializeOwned + Default>(v: &Vault, k: &str) -> T {
 /// One pass, every 30 s while unlocked: open photos sealed on the phone, then
 /// refresh the summary. Each photo is read like any dropped receipt and lands
 /// in review (nothing is accepted without a click); the vault keeps its own
-/// encrypted copy, the shared folder's copy is removed. The session lock is
-/// not held while the reader runs. Returns how many receipts came in.
+/// encrypted copy, the shared folder's copy is removed only once it's saved.
+/// The session lock is not held while the reader runs. Returns how many came in.
 pub fn cycle(state: &crate::AppState) -> usize {
     let lock = || state.session.lock().unwrap_or_else(|e| e.into_inner());
-    let (dir, k, bad, cur, data_dir) = {
+    let (dir, keys, bad, cur, data_dir) = {
         let g = lock();
         let Some(s) = g.as_ref() else { return 0 };
         let (Some(dir), Some(k)) = (folder(&s.vault), key(&s.vault)) else { return 0 };
-        (dir, k, list::<Vec<String>>(&s.vault, "phone_bad"), crate::api::base_currency(&s.vault), s.data_dir.clone())
+        let keys: Vec<PhoneKey> = std::iter::once(k).chain(old_key(&s.vault)).collect();
+        (dir, keys, list::<Vec<String>>(&s.vault, "phone_bad"), crate::api::base_currency(&s.vault), s.data_dir.clone())
+    };
+    let inbox = data_dir.join("inbox");
+    // A crash mid-read could leave an opened photo behind: clear any from earlier passes.
+    for e in std::fs::read_dir(&inbox).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with("pasted-phone-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    // Only receipt files, oldest name first; a file is read once it looked the same on the last pass
+    // (copied files keep the phone's time, so the clock can't tell when they finished arriving).
+    let mut files: Vec<(PathBuf, String, u64, i64)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some(RECEIPT_EXT))
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+            Some((e.path(), e.file_name().to_string_lossy().to_string(), m.len(), mtime))
+        })
+        .collect();
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+    let ready: Vec<(PathBuf, String, u64, i64)> = {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = seen.take().unwrap_or_default();
+        let now: std::collections::HashMap<String, (u64, i64)> = files.iter().map(|f| (f.1.clone(), (f.2, f.3))).collect();
+        let ready = files.into_iter().filter(|f| prev.get(&f.1) == Some(&(f.2, f.3))).collect();
+        *seen = Some(now);
+        ready
     };
     let mut got = 0;
     let mut newly_bad = vec![];
-    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten().take(200) {
-        let p = e.path();
-        if p.extension().and_then(|x| x.to_str()) != Some(RECEIPT_EXT) {
+    let mut tried = 0;
+    for (p, name, size, mtime) in ready {
+        let tag = format!("{name}|{size}|{mtime}");
+        if size > MAX_PHOTO || bad.contains(&tag) {
             continue;
         }
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let Ok(meta) = e.metadata() else { continue };
-        // Still syncing down, too big, or already known to be unreadable.
-        let fresh = meta.modified().ok().and_then(|m| m.elapsed().ok()).map(|d| d.as_secs() < 5).unwrap_or(true);
-        if fresh || meta.len() > MAX_PHOTO || bad.contains(&name) {
-            continue;
+        if tried == PER_PASS {
+            break;
         }
-        let opened = std::fs::read(&p).ok().and_then(|b| phone::open(&k, Kind::Receipt, &b).ok());
+        tried += 1;
+        // A read error (sync app still holding it) is retried next pass; only a file no key opens is set aside.
+        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let opened = keys.iter().find_map(|k| phone::open(k, Kind::Receipt, &bytes).ok());
         let Some((img, ext)) = opened.and_then(|i| image_ext(&i).map(|x| (i, x))) else {
-            newly_bad.push(name);
+            newly_bad.push(tag);
             continue;
         };
         // The reader works on files: a short-lived copy in the hand-off folder, removed right after.
-        let inbox = data_dir.join("inbox");
         let tmp = inbox.join(format!("pasted-phone-{}.{ext}", &lt_core::new_id()[..8]));
         if std::fs::create_dir_all(&inbox).and_then(|_| std::fs::write(&tmp, &*img)).is_err() {
             continue;
@@ -273,6 +401,9 @@ pub fn cycle(state: &crate::AppState) -> usize {
         let draft = parsed.map(|p| p["draft"].clone()).unwrap_or(Value::Null);
         let mut g = lock();
         let Some(s) = g.as_mut() else { return got };
+        if folder(&s.vault).is_none() {
+            return got; // turned off meanwhile
+        }
         if save(&mut s.vault, &img, &name, &draft, cur).is_ok() {
             let _ = std::fs::remove_file(&p);
             let mut received: Vec<String> = list(&s.vault, "phone_received");
@@ -281,12 +412,17 @@ pub fn cycle(state: &crate::AppState) -> usize {
                 received.drain(..received.len() - 30);
             }
             let _ = s.vault.meta_set("phone_received", &serde_json::to_string(&received).unwrap_or_default());
+            let total: i64 = list::<i64>(&s.vault, "phone_received_total") + 1;
+            let _ = s.vault.meta_set("phone_received_total", &total.to_string());
             changed();
             got += 1;
         }
     }
     let mut g = lock();
     let Some(s) = g.as_mut() else { return got };
+    if folder(&s.vault).is_none() {
+        return got;
+    }
     if !newly_bad.is_empty() {
         let mut b: Vec<String> = list(&s.vault, "phone_bad");
         b.extend(newly_bad);
@@ -299,6 +435,19 @@ pub fn cycle(state: &crate::AppState) -> usize {
     got
 }
 
+/// Receipt files in the folder that no key opens (sealed with an older passphrase, or damaged).
+fn unreadable_names(v: &Vault) -> Vec<String> {
+    let Some(dir) = folder(v) else { return vec![] };
+    let bad: Vec<String> = list(v, "phone_bad");
+    let mut names: Vec<String> = bad.iter().filter_map(|t| t.split('|').next()).filter(|n| dir.join(n).exists()).map(String::from).collect();
+    names.dedup();
+    names
+}
+
+pub fn unreadable(v: &Vault) -> usize {
+    unreadable_names(v).len()
+}
+
 /// Keep the photo in the vault and put what the reader found into review.
 fn save(v: &mut Vault, img: &[u8], name: &str, draft: &Value, cur: Currency) -> Result<(), String> {
     let doc = lt_core::new_id();
@@ -306,8 +455,12 @@ fn save(v: &mut Vault, img: &[u8], name: &str, draft: &Value, cur: Currency) -> 
     let out = v
         .execute(lt_capture::CaptureCmd::StoreDocument { id: doc.clone(), kind: "receipt".into(), file_name: Some(name.into()), mime: None, bytes: img.to_vec(), sha256: sha }.into_command())
         .map_err(|e| e.to_string())?;
-    if out.skipped_duplicates == 1 {
-        return Ok(()); // same photo sent twice
+    let doc = if out.skipped_duplicates == 1 { out.message.clone().unwrap_or(doc) } else { doc };
+    // Same photo sent twice: done if its receipt exists. If an earlier save stopped
+    // after keeping the photo (or the receipt was deleted), make the receipt now.
+    let has: bool = v.conn().query_row("SELECT COUNT(*)>0 FROM receipt WHERE document_id=?1", [&doc], |r| r.get(0)).unwrap_or(false);
+    if has {
+        return Ok(());
     }
     let mut r: lt_capture::Receipt = match serde_json::from_value(draft["receipt"].clone()) {
         Ok(r) => r,
@@ -334,15 +487,22 @@ fn save(v: &mut Vault, img: &[u8], name: &str, draft: &Value, cur: Currency) -> 
     Ok(())
 }
 
-/// Turn the link off: forget the key and take the summary out of the shared folder.
+/// Take the summary (and any temp file) out of a folder that's no longer used.
+pub fn clear_folder(dir: &std::path::Path) {
+    let _ = std::fs::remove_file(dir.join(SUMMARY));
+    let _ = std::fs::remove_file(dir.join(format!(".{SUMMARY}.tmp")));
+}
+
+/// Turn the link off: forget the keys and take the summary out of the shared folder.
+/// Receipt files still waiting there are left alone: they're the person's photos.
 pub fn off(v: &Vault) {
     if let Some(dir) = folder(v) {
-        let _ = std::fs::remove_file(dir.join(SUMMARY));
+        clear_folder(&dir);
     }
-    for k in ["phone_folder", "phone_key", "phone_written", "phone_bad"] {
+    for k in ["phone_folder", "phone_key", "phone_key_old", "phone_written", "phone_bad", "phone_received", "phone_received_total"] {
         let _ = v.meta_set(k, "");
     }
-    changed();
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[cfg(test)]
@@ -354,6 +514,7 @@ mod tests {
         assert_eq!(money(Money::from_minor(123456, Currency::CAD)), "$1,234.56");
         assert_eq!(money(Money::from_minor(-5, Currency::CAD)), "−$0.05");
         assert_eq!(money(Money::from_minor(100000000, Currency::CAD)), "$1,000,000.00");
+        assert_eq!(money(Money::from_minor(1234, Currency::new("JPY").unwrap())), "JPY 1,234");
     }
 
     use lt_core::{Account, AccountKind, CoreCmd};
@@ -386,6 +547,8 @@ mod tests {
         let snap: Value = serde_json::from_slice(&phone::open(&k, Kind::Summary, &sealed).unwrap()).unwrap();
         assert_eq!(snap["version"], 1);
         assert!(snap["today"]["safe_per_day"]["minor"].is_i64());
+        assert_eq!(snap["today"]["safe_per_day"]["currency"], "CAD", "the phone formats with this code");
+        assert!(chrono::DateTime::parse_from_rfc3339(snap["made_at"].as_str().unwrap()).is_ok());
         assert_eq!(snap["recent"].as_array().unwrap().len(), 3);
         assert!(snap["spending"]["total"]["minor"].as_i64().unwrap() >= 6987);
         // Unchanged: not rewritten. Off: file gone.
@@ -404,6 +567,12 @@ mod tests {
         // Same photo again: kept once.
         save(&mut v, &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3], "receipt-1.ltreceipt", &Value::Null, Currency::CAD).unwrap();
         let n: i64 = v.conn().query_row("SELECT COUNT(*) FROM receipt", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        // Photo kept but no receipt (an earlier save stopped half way): the receipt is made now.
+        let img = [0xFF, 0xD8, 0xFF, 0xE0, 9, 9, 9];
+        v.execute(lt_capture::CaptureCmd::StoreDocument { id: "d2".into(), kind: "receipt".into(), file_name: None, mime: None, bytes: img.to_vec(), sha256: lt_parsers::sha256_hex(&img) }.into_command()).unwrap();
+        save(&mut v, &img, "receipt-2.ltreceipt", &Value::Null, Currency::CAD).unwrap();
+        let n: i64 = v.conn().query_row("SELECT COUNT(*) FROM receipt WHERE document_id='d2'", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
     }
 

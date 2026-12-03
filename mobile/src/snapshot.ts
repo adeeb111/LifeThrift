@@ -26,6 +26,7 @@ export interface Snapshot {
   spending: { label: string; total: Money; categories: { name: string; spent: Money; shops: { name: string; spent: Money }[] }[] };
   recent: { date: string; name: string; amount: Money; category?: string | null }[];
   received?: string[]; // receipt files from this phone the PC has read
+  unreadable?: string[]; // receipt files the PC couldn't open (sealed with an older passphrase)
 }
 
 /** Made-up data so the screens can be designed before the PC writes real snapshots. */

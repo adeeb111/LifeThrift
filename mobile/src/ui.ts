@@ -1,7 +1,7 @@
-import { createElement, AlertTriangle, ArrowUpRight, Bell, Calendar, Camera, ChartNoAxesColumn, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleHelp, Clock, Cloud, Copy, FolderOpen, House, Info, Landmark, Lock, Monitor, Moon, PiggyBank, Plus, Receipt, RefreshCw, Repeat, Settings, Shield, Smartphone, Star, Trash2, X } from "lucide";
+import { createElement, AlertTriangle, ArrowUpRight, Bell, Calendar, Camera, ChartNoAxesColumn, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleHelp, Clock, Cloud, Copy, Folder, FolderOpen, House, Info, Landmark, Lock, Monitor, Moon, PiggyBank, Plus, Receipt, RefreshCw, Repeat, Settings, Shield, Smartphone, Star, Trash2, X } from "lucide";
 
 // Only the icons the phone uses, so the download stays small.
-const icons: Record<string, any> = { AlertTriangle, ArrowUpRight, Bell, Calendar, Camera, ChartNoAxesColumn, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleHelp, Clock, Cloud, Copy, FolderOpen, House, Info, Landmark, Lock, Monitor, Moon, PiggyBank, Plus, Receipt, RefreshCw, Repeat, Settings, Shield, Smartphone, Star, Trash2, X };
+const icons: Record<string, any> = { AlertTriangle, ArrowUpRight, Bell, Calendar, Camera, ChartNoAxesColumn, Check, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleHelp, Clock, Cloud, Copy, Folder, FolderOpen, House, Info, Landmark, Lock, Monitor, Moon, PiggyBank, Plus, Receipt, RefreshCw, Repeat, Settings, Shield, Smartphone, Star, Trash2, X };
 import type { Money } from "./snapshot";
 
 type Kid = Node | string | null | false | undefined;
@@ -27,9 +27,16 @@ export function icon(name: string, size = 20): SVGElement {
   return el;
 }
 
+// Minor-unit digits, same list as the PC (core/src/money.rs).
+const EXP: Record<string, number> = { JPY: 0, KRW: 0, VND: 0, CLP: 0, ISK: 0, XOF: 0, XAF: 0, BHD: 3, KWD: 3, OMR: 3, JOD: 3, TND: 3, IQD: 3, LYD: 3 };
 export function money(m: Money, whole = false): string {
-  const v = m.minor / 100;
-  return new Intl.NumberFormat("en-CA", { style: "currency", currency: m.currency, maximumFractionDigits: whole ? 0 : 2, minimumFractionDigits: whole ? 0 : 2 }).format(v);
+  const e = EXP[m.currency] ?? 2;
+  const d = whole ? 0 : e;
+  try {
+    return new Intl.NumberFormat("en-CA", { style: "currency", currency: m.currency, maximumFractionDigits: d, minimumFractionDigits: d }).format(m.minor / 10 ** e);
+  } catch {
+    return `${m.currency} ${(m.minor / 10 ** e).toFixed(d)}`;
+  }
 }
 export const signed = (m: Money) => `${m.minor >= 0 ? "+" : "−"}${money({ ...m, minor: Math.abs(m.minor) }, true)}`;
 
