@@ -1,0 +1,14 @@
+[package]
+name = "lt-household"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lt-core.workspace = true
+lt-money.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+rust_decimal.workspace = true

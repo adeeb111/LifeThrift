@@ -1,0 +1,21 @@
+[package]
+name = "lt-crypto"
+description = "LifeThrift key management: vault key wrapping, recovery secret, device identity, sealed envelopes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chacha20poly1305.workspace = true
+argon2.workspace = true
+ed25519-dalek.workspace = true
+x25519-dalek.workspace = true
+rand_core.workspace = true
+zeroize.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64 = "0.22"
+data-encoding = "2"

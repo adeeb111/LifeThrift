@@ -1,0 +1,14 @@
+[package]
+name = "lt-quotes"
+description = "LifeThrift quote connector (ported from an earlier desktop app): FMP / Finnhub / Twelve Data with your own key, Bank of Canada FX, market hours and pacing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+chrono-tz = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
