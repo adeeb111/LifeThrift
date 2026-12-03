@@ -521,3 +521,46 @@ fn tfsa_interest_is_not_on_the_return() {
     let ty = lt_tax::year::tax_year(&v, 2026).unwrap();
     assert_eq!(ty.input.interest, 10_00, "only the chequing interest");
 }
+
+// ---------------------------------------------------------------- why did I spend more (synthetic)
+
+#[test]
+fn why_splits_the_change_into_reasons_that_add_up() {
+    let mut v = vault();
+    account(&mut v, "chq", AccountKind::Chequing);
+    let mut rows = vec![];
+    let mut n = 0;
+    let mut add = |day: &str, minor: i64, who: &str| {
+        n += 1;
+        rows.push(txn(day, minor, who, &format!("w{n}")));
+    };
+    for m in ["08", "09", "10"] {
+        add(&format!("2026-{m}-05"), -15_99, "STREAMFLIX.COM"); // a bill (repeats monthly)
+    }
+    // October (the "before" month)
+    add("2026-10-03", -40_00, "SAMPLE CAFE");
+    add("2026-10-12", -100_00, "FRESH MARKET");
+    add("2026-10-20", -30_00, "OLD GYM");
+    // November: bill up, cafe twice and dearer, groceries pricier, a one-off, a new place, gym stopped
+    add("2026-11-05", -17_99, "STREAMFLIX.COM");
+    add("2026-11-03", -45_00, "SAMPLE CAFE");
+    add("2026-11-18", -45_00, "SAMPLE CAFE");
+    add("2026-11-12", -130_00, "FRESH MARKET");
+    add("2026-11-22", -480_00, "AUTO REPAIR SHOP");
+    add("2026-11-25", -25_00, "NEW BAKERY");
+    add("2026-11-26", -12_00, "NEW BAKERY");
+    v.execute(MoneyCmd::ImportTransactions { account_id: "chq".into(), rows, source_kind: "csv".into(), batch_id: "b".into(), statement: None }.into_command()).unwrap();
+
+    let w = lt_insights::why::why(&v, d("2026-12-02"), Currency::CAD).unwrap();
+    assert_eq!((w.this_label.as_str(), w.base_label.as_str()), ("November", "October"));
+    let change = w.this_total.minor - w.base_total.minor;
+    assert_eq!(w.reasons.iter().map(|r| r.delta.minor).sum::<i64>(), change, "reasons add up exactly");
+    let get = |k: &str| w.reasons.iter().find(|r| r.key == k).map(|r| r.delta.minor).unwrap_or(0);
+    assert_eq!(get("one_time"), 480_00);
+    assert_eq!(get("new_places"), 37_00);
+    assert_eq!(get("bills"), 2_00);
+    assert_eq!(get("stopped"), -30_00);
+    assert_eq!(get("more_often"), 40_00, "one extra cafe visit at October's price");
+    assert_eq!(get("paid_more"), 10_00 + 30_00, "cafe $5 more each time ×2, groceries $30 more");
+    assert_eq!(w.reasons[0].key, "one_time", "biggest first");
+}

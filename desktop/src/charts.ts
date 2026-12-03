@@ -255,3 +255,32 @@ export function lifePath(path: { age: number; low: number; mid: number; high: nu
   for (let a = Math.ceil(a0 / 10) * 10; a <= a1; a += 10) s.append(el("text", { x: x(a), y: H - 6, "text-anchor": "middle", class: "axis" }, String(a)));
   return s;
 }
+
+/** Waterfall: last period's bar, each reason stepping up (more spent) or down (less),
+ *  ending on this period's bar. Same order as the list under it. */
+export function waterfall(start: { label: string; value: number }, steps: { label: string; value: number }[], end: { label: string; value: number }): SVGSVGElement {
+  const rows = [{ ...start, kind: "base" }, ...steps.map((x) => ({ ...x, kind: x.value >= 0 ? "bad" : "good" })), { ...end, kind: "result" }];
+  const W = 640, RH = 28, L = 150, R = 80;
+  const s = svg(W, rows.length * RH + 8, "Where the change came from");
+  s.style.maxWidth = "760px";
+  let run = start.value;
+  // Zoom in on the part that changed: start the scale a little below the lowest running total,
+  // so a $30 step is visible next to a $3,000 month. The two total bars run off the left edge.
+  const runs = [start.value, end.value, ...steps.map((_, i) => start.value + steps.slice(0, i + 1).reduce((a, x) => a + x.value, 0))];
+  const span = Math.max(1, Math.max(...runs) - Math.min(...runs));
+  const lo = Math.max(0, Math.min(...runs) - span * 0.6);
+  const hi = Math.max(...runs, 1);
+  const X = (v: number) => L + ((v - lo) / (hi - lo)) * (W - L - R);
+  rows.forEach((r, i) => {
+    const y = 4 + i * RH;
+    let a: number, b: number;
+    if (r.kind === "base" || r.kind === "result") { a = 0; b = r.value; }
+    else { a = run; b = run + r.value; run = b; }
+    const x0 = Math.max(L, X(Math.min(a, b))), x1 = Math.max(L + 2, X(Math.max(a, b)));
+    s.append(el("text", { x: 0, y: y + 18, class: "axis lbl" }, r.label));
+    s.append(el("rect", { x: x0, y: y + 5, width: Math.max(2, x1 - x0), height: 18, rx: 3, class: `st st-${r.kind}` }));
+    const sign = r.kind === "base" || r.kind === "result" ? "" : r.value >= 0 ? "+" : "−";
+    s.append(el("text", { x: x1 + 6, y: y + 18, class: "axis val" }, `${sign}${short(Math.abs(r.value))}`));
+  });
+  return s;
+}

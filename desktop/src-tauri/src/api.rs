@@ -867,6 +867,8 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             worker::run("sample", &path, &json!({})).map(|r| r["text"].clone())
         }
         "coverage" => to_json(lt_money::coverage::coverage(v, today(), args["months"].as_u64().unwrap_or(12).clamp(1, 36) as u32).map_err(s)?),
+        // "Why did I spend more?": the change split into reasons that add up.
+        "why" => to_json(lt_insights::why::why(v, t, base_currency(v)).map_err(s)?),
         "money_found" => {
             let cur = base_currency(v);
             let (from, to) = match args["month"].as_str().and_then(|m| NaiveDate::parse_from_str(&format!("{m}-01"), "%Y-%m-%d").ok()) {
