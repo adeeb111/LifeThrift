@@ -1,0 +1,33 @@
+[package]
+name = "lt-parsers"
+description = "LifeThrift importers: bank CSV/OFX/QFX, broker CSV, receipt text, OCR adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lt-core.workspace = true
+lt-money.workspace = true
+lt-capture.workspace = true
+lt-invest.workspace = true
+lt-household.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+csv.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex = "1"
+lopdf = "0.34"
+pdf-extract = "0.7"
+mail-parser = "0.9"
+cfb = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections"] }
+
+[[bin]]
+name = "lt-parse"
+path = "src/bin/lt-parse.rs"

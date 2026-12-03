@@ -1,0 +1,35 @@
+[package]
+name = "lifethrift"
+description = "LifeThrift desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+lt-core.workspace = true
+lt-money.workspace = true
+lt-capture.workspace = true
+lt-invest.workspace = true
+lt-household.workspace = true
+lt-radar.workspace = true
+lt-tax.workspace = true
+lt-sim.workspace = true
+lt-insights.workspace = true
+lt-crypto.workspace = true
+lt-sync.workspace = true
+lt-parsers.workspace = true
+lt-quotes.workspace = true
+rusqlite.workspace = true
+zeroize.workspace = true
+base64 = "0.22"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+csv.workspace = true

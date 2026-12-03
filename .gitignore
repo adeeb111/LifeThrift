@@ -1,0 +1,9 @@
+/target
+desktop/node_modules
+desktop/dist
+desktop/src-tauri/gen
+desktop/src-tauri/binaries/*
+!desktop/src-tauri/binaries/.gitkeep
+*.ltdb
+*.ltbackup
+keys.json

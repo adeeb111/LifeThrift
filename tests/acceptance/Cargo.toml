@@ -1,0 +1,27 @@
+[package]
+name = "lt-acceptance"
+description = "Blueprint release gates as tests (synthetic Canadian fixtures only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+lt-core.workspace = true
+lt-money.workspace = true
+lt-capture.workspace = true
+lt-invest.workspace = true
+lt-household.workspace = true
+lt-radar.workspace = true
+lt-tax.workspace = true
+lt-sim.workspace = true
+lt-insights.workspace = true
+lt-crypto.workspace = true
+lt-sync.workspace = true
+lt-parsers.workspace = true
+lt-quotes.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+serde_json.workspace = true

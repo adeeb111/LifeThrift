@@ -1,0 +1,119 @@
+// Vault: backup, modules on/off, settings, keys, sync (preview).
+import { call, exec, pickFolder, saveFile } from "../api";
+import { busy, card, field, h, icon, isoToday, modal, money, tabs, toast } from "../ui";
+import { refreshNav } from "../main";
+
+let tab = "safety";
+
+export default async function vault(root: HTMLElement) {
+  const redo = () => { root.replaceChildren(); vault(root); };
+  root.append(h("header", { class: "page" }, h("h1", {}, "Vault")));
+  root.append(tabs([["safety", "Safety", "vault"], ["modules", "Modules", "list"], ["settings", "Settings", "settings"]], tab, (k) => { tab = k; redo(); }));
+  const body = h("div", {}, busy());
+  root.append(body);
+  await ({ safety: () => safety(body), modules: () => modules(body, redo), settings: () => settings(body, redo), devices: () => devices(body) } as Record<string, () => Promise<void>>)[tab]();
+}
+
+async function safety(body: HTMLElement) {
+  const st = await call("status");
+  const conflicts: any[] = await call("conflicts");
+  const remember = h("input", { type: "checkbox", checked: st.remembered });
+  remember.addEventListener("change", async () => { await call("remember", { on: remember.checked }); toast(remember.checked ? "This PC will open without the passphrase" : "Passphrase needed each time"); });
+  body.replaceChildren(h("div", { class: "grid g2" },
+    card("Backup", "download", h("div", { class: "small muted" }, "One encrypted file. Restores on any PC with your recovery secret."),
+      h("button", { class: "btn primary", style: "margin-top:10px", onclick: async () => {
+        const p = await saveFile(`LifeThrift-${isoToday()}.ltbackup`, "LifeThrift backup", ["ltbackup"]);
+        if (!p) return;
+        try { await call("backup", { path: p }); toast("Backup saved"); } catch (e) { toast(String(e), true); }
+      } }, icon("download"), "Save backup")),
+    card("Export", "file", h("div", { class: "small muted" }, "Your data is yours: a plain CSV of the last year."),
+      h("button", { class: "btn", style: "margin-top:10px", onclick: async () => {
+        const p = await saveFile(`LifeThrift-transactions-${isoToday()}.csv`, "CSV", ["csv"]);
+        if (p) { await call("export_csv", { path: p }); toast("Exported"); }
+      } }, icon("download"), "Export CSV")),
+    card("Unlock", "lock", h("label", { style: "display:flex;gap:8px;align-items:center" }, remember, "Remember on this PC"),
+      h("div", { class: "small muted" }, "Stored in Windows Credential Manager. Anyone using your Windows account could open LifeThrift."),
+      h("button", { class: "btn", style: "margin-top:10px", onclick: changePass }, icon("key"), "Change passphrase")),
+    card("Conflicts", "alert", ...(conflicts.length ? conflicts.map((c) => h("div", { class: "row" }, h("span", { class: "grow" }, `${c.entity} ${c.field}`),
+      h("span", { class: "small" }, `here ${shown(c, c.local_json)} · other ${shown(c, c.remote_json)}`),
+      h("button", { class: "btn", onclick: async () => { await exec("core", { cmd: "resolve_conflict", id: c.id, keep_local: true }); safety(body); } }, "Keep here"),
+      h("button", { class: "btn", onclick: async () => { await exec("core", { cmd: "resolve_conflict", id: c.id, keep_local: false }); safety(body); } }, "Use other")))
+      : [h("div", { class: "small muted" }, "None")])),
+  ));
+}
+
+async function changePass() {
+  const a = h("input", { type: "password", autocomplete: "new-password" });
+  const b = h("input", { type: "password", autocomplete: "new-password" });
+  await modal("New passphrase", h("div", { class: "grid g2" }, field("New", a), field("Again", b)), [{ label: "Change", primary: true, run: async () => {
+    if (a.value !== b.value) { toast("They don't match", true); return false; }
+    await call("change_passphrase", { new: a.value });
+    toast("Passphrase changed. Your recovery secret still works.");
+  } }]);
+}
+
+async function modules(body: HTMLElement, redo: () => void) {
+  const f: any[] = await call("features");
+  body.replaceChildren(card("Modules", "list", h("div", { class: "small muted" }, "Turn off what you don't use. Your data stays; it just hides."),
+    ...f.filter((x) => x.key !== "core").map((x) => {
+      const sw = h("input", { type: "checkbox", checked: x.enabled, "aria-label": x.label });
+      sw.addEventListener("change", async () => { await exec("core", { cmd: "set_module", module: x.key, enabled: sw.checked }); await refreshNav(); });
+      return h("div", { class: "row" }, sw, h("span", { class: "grow" }, x.label), x.preview ? h("span", { class: "tag warn" }, "preview") : null);
+    })));
+  void redo;
+}
+
+async function settings(body: HTMLElement, redo: () => void) {
+  const s = await call("settings_get");
+  const cur = h("select", {}, ...["CAD", "USD", "BDT", "EUR", "GBP", "INR"].map((c) => h("option", { value: c, selected: c === s.currency }, c)));
+  cur.addEventListener("change", async () => { await call("settings_set", { base_currency: cur.value }); toast("Saved"); });
+  const pace = h("select", {}, ...[["60", "Every hour"], ["15", "Every 15 min (free plans)"], ["5", "Every 5 min (paid)"], ["1", "Every minute (paid)"]].map(([v, l]) => h("option", { value: v, selected: String(s.quote_pace?.every_min ?? 15) === v }, l)));
+  pace.addEventListener("change", async () => { await call("settings_set", { quote_pace: { every_min: Number(pace.value), background: false } }); toast("Saved"); });
+  body.replaceChildren(h("div", { class: "grid g2" },
+    card("Main currency", "wallet", cur, h("button", { class: "btn ghost", style: "margin-top:8px", onclick: async () => { try { const r = await call("fx_refresh"); toast(`${r.updated} rates from the Bank of Canada`); } catch (e) { toast(String(e), true); } } }, icon("refresh"), "Update exchange rates")),
+    card("Watch a folder", "folder",
+      h("div", { class: "small muted" }, "New statements and receipts saved here get offered for import. Nothing imports without a click."),
+      h("div", { class: "row" }, h("span", { class: "grow", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, s.watch_folder || "Off"),
+        h("button", { class: "btn", onclick: async () => { const d = await pickFolder(); if (!d) return; try { await call("settings_set", { watch_folder: d }); toast("Watching"); redo(); } catch (e) { toast(String(e), true); } } }, icon("folder"), s.watch_folder ? "Change" : "Pick"),
+        s.watch_folder ? h("button", { class: "btn ghost", onclick: async () => { await call("settings_set", { watch_folder: "" }); redo(); } }, icon("x"), "Stop") : null)),
+    card("Emails in Downloads", "mail",
+      (() => {
+        const sw = h("input", { type: "checkbox", checked: !!s.watch_downloads, "aria-label": "Pick up emails saved to Downloads" }) as HTMLInputElement;
+        sw.addEventListener("change", async () => {
+          try { await call("settings_set", { watch_downloads: sw.checked }); toast(sw.checked ? "On: new .eml / .msg in Downloads" : "Off"); } catch (e) { sw.checked = !sw.checked; toast(String(e), true); }
+        });
+        return h("label", { class: "row" }, sw, h("span", { class: "grow" }, "Pick up emails I save to Downloads"));
+      })(),
+      h("div", { class: "small muted" }, "Off by default. Only .eml / .msg saved after you turn it on. Nothing leaves this computer.")),
+    card("Price updates", "clock", pace, h("div", { class: "small muted", style: "margin-top:6px" }, "Only while markets are open and the app is running.")),
+    card("Price services", "key", h("div", { class: "small muted" }, "Your own free key. LifeThrift has no server; prices come straight to you."),
+      ...s.quote_keys.map((k: any) => {
+        const inp = h("input", { type: "password", placeholder: k.set ? "•••••• saved" : "Paste key", style: "flex:1" });
+        return h("div", { class: "row" }, h("span", { style: "width:170px" }, k.label, h("div", { class: "small muted" }, k.free_plan)), inp,
+          h("button", { class: "btn", title: "Save key", onclick: async () => {
+            if (!inp.value.trim()) return toast(k.set ? "Paste a new key to replace the saved one" : "Paste a key first", true);
+            try { await call("settings_set", { provider: k.id, key: inp.value }); toast("Key saved"); redo(); } catch (e) { toast(String(e), true); }
+          } }, icon("check")),
+          k.set ? h("button", { class: "btn ghost", title: "Remove key", onclick: async () => { await call("settings_set", { provider: k.id, key: "", remove: true }); toast("Key removed"); redo(); } }, icon("x")) : null);
+      }))));
+}
+
+async function devices(body: HTMLElement) {
+  body.replaceChildren(card("Sync between your devices", "sync",
+    h("div", { class: "note warn" }, icon("alert"), "Preview. The encryption hasn't had an outside review yet."),
+    h("div", { class: "small muted", style: "margin:8px 0" }, "Pick a folder your devices share (OneDrive, a USB stick, a NAS). Only encrypted files go there."),
+    h("button", { class: "btn", onclick: async () => {
+      const folder = await pickFolder();
+      if (!folder) return;
+      try { const r = await call("sync_now", { folder, force: true }); toast(`Sent ${r.pushed} · received ${r.applied}${r.conflicts ? ` · ${r.conflicts} to decide` : ""}`); } catch (e) { toast(String(e), true); }
+    } }, icon("sync"), "Sync with a folder")));
+}
+
+/** A conflict value: money for amount fields, plain text otherwise. */
+function shown(c: any, json: string): string {
+  let v: unknown = json;
+  try { v = JSON.parse(json); } catch { /* raw text */ }
+  if (String(c.field).includes("amount") && typeof v === "object" && v && "minor" in (v as any)) return money(v as any);
+  if (String(c.field).includes("amount") && typeof v === "number") return money({ minor: v, currency: c.currency ?? "CAD" });
+  return String(v ?? "");
+}

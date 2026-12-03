@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+  "core",
+  "modules/money", "modules/capture", "modules/invest", "modules/household",
+  "modules/radar", "modules/insights", "modules/sim", "modules/tax",
+  "crypto", "sync", "parsers", "connectors/quotes",
+  "desktop/src-tauri", "tests/acceptance",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["LifeThrift contributors"]
+repository = "https://github.com/adeeb111/LifeThrift"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["serde", "std", "clock"] }
+rust_decimal = { version = "1", features = ["serde-str"] }
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl", "chrono", "uuid"] }
+sha2 = "0.10"
+hex = "0.4"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+zeroize = { version = "1", features = ["derive"] }
+csv = "1"
+
+lt-core = { path = "core" }
+lt-money = { path = "modules/money" }
+lt-capture = { path = "modules/capture" }
+lt-invest = { path = "modules/invest" }
+lt-household = { path = "modules/household" }
+lt-tax = { path = "modules/tax" }
+lt-radar = { path = "modules/radar" }
+lt-insights = { path = "modules/insights" }
+lt-sim = { path = "modules/sim" }
+lt-crypto = { path = "crypto" }
+lt-parsers = { path = "parsers" }
+lt-sync = { path = "sync" }
+lt-quotes = { path = "connectors/quotes" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

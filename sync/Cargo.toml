@@ -1,0 +1,19 @@
+[package]
+name = "lt-sync"
+description = "LifeThrift accountless sync (PREVIEW): signed encrypted event log over a folder, package file or LAN"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lt-core.workspace = true
+lt-capture.workspace = true
+lt-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+base64 = "0.22"
+sha2.workspace = true
+hex.workspace = true
