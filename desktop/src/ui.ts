@@ -26,7 +26,7 @@ const ICONS: Record<string, IconNode> = {
   home: I.House, wallet: I.Wallet, scan: I.ScanLine, "trending-up": I.TrendingUp, house: I.Warehouse,
   radar: I.Radar, plan: I.Calculator, vault: I.Shield, bell: I.Bell, plus: I.Plus, upload: I.Upload,
   refresh: I.RefreshCw, lock: I.Lock, sun: I.Sun, moon: I.Moon, check: I.Check, x: I.X, trash: I.Trash2,
-  chevron: I.ChevronRight, mail: I.Mail, user: I.User, eye: I.Eye, "eye-off": I.EyeOff, link: I.Link2, alert: I.TriangleAlert, calendar: I.CalendarClock, receipt: I.Receipt,
+  chevron: I.ChevronRight, mail: I.Mail, user: I.User, help: I.HelpCircle, repeat: I.Repeat, eye: I.Eye, "eye-off": I.EyeOff, link: I.Link2, alert: I.TriangleAlert, calendar: I.CalendarClock, receipt: I.Receipt,
   bank: I.Landmark, chart: I.ChartColumn, list: I.List, star: I.Star, settings: I.Settings, key: I.KeyRound,
   download: I.Download, sync: I.ArrowLeftRight, car: I.Car, cart: I.ShoppingCart, file: I.FileText,
   search: I.Search, clock: I.Clock, folder: I.FolderOpen, inbox: I.Inbox, gift: I.PiggyBank, copy: I.Copy, tag: I.Tag, edit: I.Pencil, info: I.Info, arrowUp: I.ArrowUpRight, arrowDown: I.ArrowDownRight,
@@ -127,7 +127,7 @@ export function toast(text: string, err = false, action?: { label: string; icon?
   toastTimer = window.setTimeout(() => t.remove(), action ? 15000 : err ? 6000 : 3000);
 }
 
-export function modal(title: string, body: Node, actions: { label: string; primary?: boolean; run: () => Promise<boolean | void> | boolean | void }[], opts: { sticky?: boolean } = {}): Promise<void> {
+export function modal(title: string, body: Node, actions: { label: string; primary?: boolean; run: () => Promise<boolean | void> | boolean | void }[], opts: { sticky?: boolean; closeLabel?: string } = {}): Promise<void> {
   return new Promise((done) => {
     const close = () => { back.remove(); document.removeEventListener("keydown", esc); done(); };
     // Sticky dialogs (the one-time recovery secret) close only through their own button.
@@ -141,7 +141,7 @@ export function modal(title: string, body: Node, actions: { label: string; prima
     );
     const back = h("div", { class: "modal-back", onclick: (e: Event) => e.target === back && !opts.sticky && close() },
       h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": title }, h("h3", {}, title), body,
-        h("div", { class: "actions" }, opts.sticky ? null : h("button", { class: "btn ghost", onclick: close }, "Cancel"), ...buttons)));
+        h("div", { class: "actions" }, opts.sticky ? null : h("button", { class: "btn ghost", onclick: close }, opts.closeLabel ?? "Cancel"), ...buttons)));
     document.body.append(back);
     (back.querySelector("input,select,textarea,button.primary") as HTMLElement | null)?.focus();
   });

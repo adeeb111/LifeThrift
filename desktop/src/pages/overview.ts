@@ -4,8 +4,8 @@
 //   3. Am I on track long-term?     (net worth, retirement, tax)
 // Everything else lives on its own page.
 import { call } from "../api";
-import { busy, empty, h, icon, money } from "../ui";
-import { paceChart, ring } from "../charts";
+import { busy, empty, h, icon, modal, money } from "../ui";
+import { paceChart, ring, waterfall } from "../charts";
 import { go } from "../main";
 import { showSource } from "../source";
 
@@ -56,7 +56,8 @@ function month(p: any, buf: any): HTMLElement {
         h("div", { class: `big ${net.minor < 0 ? "amt out" : ""}` }, `${net.minor >= 0 ? "+" : ""}${money(net, { whole: true })}`),
         h("div", { class: "muted" }, net.minor >= 0 ? "left at month end, at this pace" : "short at month end, at this pace"),
         p.runs_out_day ? h("div", { class: "note warn", style: "margin-top:8px" }, icon("alert"), `Cash could hit zero around day ${p.runs_out_day}`) : null,
-        p.low_data ? h("div", { class: "small muted", style: "margin-top:6px" }, "Rough until you have 2 months of statements.") : null),
+        p.low_data ? h("div", { class: "small muted", style: "margin-top:6px" }, "Rough until you have 2 months of statements.") : null,
+        h("button", { class: "btn ghost small", style: "margin-top:10px", onclick: () => showWhy() }, icon("help"), "Why?")),
       h("div", {}, paceChart(p.points, !p.break_even),
         h("div", { class: "legend" }, h("span", {}, h("i", {}), "spent"), h("span", {}, h("i", { class: "dash" }), "at this pace"), h("span", {}, h("i", { class: "inc" }), "money in")))),
     h("div", { class: "chips" },
@@ -125,4 +126,46 @@ function longTerm(b: any, nw: any, ret: any, tax: any): HTMLElement {
       h("span", { class: "small muted" }, good ? "refund" : "to pay"), "tax");
   }
   return box(worth, retire, taxLine);
+}
+
+/* "Why did I spend more?" — the change in plain reasons, each one openable down to the bank line. */
+const WHY: Record<string, [string, string]> = {
+  one_time: ["star", "One-time buys"],
+  new_places: ["plus", "New places"],
+  bills: ["calendar", "Bills"],
+  more_often: ["repeat", "Went more often"],
+  paid_more: ["arrowUp", "Paid more each time"],
+  stopped: ["x", "Stopped going"],
+};
+
+async function showWhy() {
+  const w = await call("why");
+  const change = w.this_total.minor - w.base_total.minor;
+  const cur = w.this_total.currency;
+  const m = (minor: number) => money({ minor, currency: cur }, { whole: true });
+  const signed = (minor: number) => `${minor >= 0 ? "+" : "−"}${m(Math.abs(minor))}`;
+  if (!w.this_total.minor && !w.base_total.minor) {
+    return modal("Why?", empty("Add statements for two months to compare"), []);
+  }
+  const top = w.reasons.slice(0, 6);
+  const rest = w.reasons.slice(6).reduce((a: number, r: any) => a + r.delta.minor, 0);
+  const steps = [...top.map((r: any) => ({ label: WHY[r.key]?.[1] ?? r.key, value: r.delta.minor })), ...(rest ? [{ label: "Other", value: rest }] : [])];
+  const visits = (sh: any) => sh.base_count && sh.this_count ? `${sh.base_count} → ${sh.this_count} visits` : sh.this_count ? `${sh.this_count} visit${sh.this_count > 1 ? "s" : ""}` : "none now";
+  const each = (sh: any) => sh.base_avg && sh.this_avg && sh.base_avg.minor !== sh.this_avg.minor ? ` · ${m(sh.base_avg.minor)} → ${m(sh.this_avg.minor)} each` : "";
+  const list = h("div", {}, ...w.reasons.map((r: any) => {
+    const [ic, label] = WHY[r.key] ?? ["info", r.key];
+    const shops = h("div", { style: "display:none;padding:2px 0 6px 28px" }, ...r.shops.slice(0, 8).map((sh: any) =>
+      h("div", { class: `row small${sh.txn_ids.length ? " click" : ""}`, tabindex: sh.txn_ids.length ? "0" : null, onclick: () => sh.txn_ids[0] && showSource(sh.txn_ids[0]) },
+        h("span", { class: "grow" }, sh.name), h("span", { class: "muted" }, visits(sh) + each(sh)), h("b", { class: sh.delta.minor > 0 ? "warn" : "" }, signed(sh.delta.minor)))));
+    const head = h("div", { class: "row click", tabindex: "0", onclick: () => { shops.style.display = shops.style.display === "none" ? "" : "none"; } },
+      h("span", { class: "muted" }, icon(ic)), h("span", { class: "grow" }, label), h("b", { class: r.delta.minor > 0 ? "warn" : "" }, signed(r.delta.minor)));
+    return h("div", { style: "border-bottom:1px solid var(--line)" }, head, shops);
+  }));
+  await modal(`${change >= 0 ? "Spent" : "Saved"} ${m(Math.abs(change))} ${change >= 0 ? "more" : ""}`.trim(),
+    h("div", {},
+      h("div", { class: "small muted", style: "margin-bottom:8px" }, `${w.this_label} vs ${w.base_label}`),
+      waterfall({ label: w.base_label, value: w.base_total.minor }, steps, { label: w.this_label, value: w.this_total.minor }),
+      list,
+      h("div", { class: "small muted", style: "margin-top:8px" }, icon("info"), " Tap a reason to see the shops; tap a shop to see the bank line.")),
+    [], { closeLabel: "Close" });
 }

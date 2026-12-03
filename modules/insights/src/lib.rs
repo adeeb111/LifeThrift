@@ -4,6 +4,7 @@
 
 pub mod found;
 pub mod health;
+pub mod why;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use lt_core::{parse_date, AccountKind, Currency, FxRate, Money, Result, Rounding, Vault};
