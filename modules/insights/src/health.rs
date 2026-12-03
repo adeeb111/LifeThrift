@@ -96,8 +96,8 @@ pub fn starting_point(v: &Vault, today: NaiveDate, base: Currency, rates: &[FxRa
         if matches!(b.kind, AccountKind::Savings) || (b.kind.is_investment() && !v.enabled("invest")?) {
             if b.balance.currency == base {
                 saved += b.balance.minor;
-            } else if let Some(r) = rates.iter().filter(|r| r.from == b.balance.currency && r.to == base).max_by_key(|r| r.as_of) {
-                saved += b.balance.convert(r, lt_core::Rounding::HalfEven)?.minor;
+            } else if let Some(r) = lt_core::find_rate(rates, b.balance.currency, base, today) {
+                saved += b.balance.convert(&r, lt_core::Rounding::HalfEven)?.minor;
             }
         }
     }
@@ -106,8 +106,8 @@ pub fn starting_point(v: &Vault, today: NaiveDate, base: Currency, rates: &[FxRa
             if let Some(mv) = h.market_value {
                 if mv.currency == base {
                     saved += mv.minor;
-                } else if let Some(r) = rates.iter().filter(|r| r.from == mv.currency && r.to == base).max_by_key(|r| r.as_of) {
-                    saved += mv.convert(r, lt_core::Rounding::HalfEven)?.minor;
+                } else if let Some(r) = lt_core::find_rate(rates, mv.currency, base, today) {
+                    saved += mv.convert(&r, lt_core::Rounding::HalfEven)?.minor;
                 }
             }
         }

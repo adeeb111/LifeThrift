@@ -1,5 +1,5 @@
 import { call, exec } from "../api";
-import { busy, card, empty, field, h, icon, modal, shortDate, tabs, toast } from "../ui";
+import { busy, card, empty, field, h, icon, modal, shortDate, tabs, toast, EXP_OF } from "../ui";
 import { refreshNav } from "../main";
 
 let tab = "alerts";
@@ -57,7 +57,10 @@ async function addRule(done: () => void) {
     const spec: any = { source: kind.value, cooldown_days: 1 };
     if (["bill_increase", "day_move", "near52_week"].includes(kind.value)) spec.pct = Math.round(n);
     if (["due_soon", "event_soon"].includes(kind.value)) spec.days = Math.round(n);
-    if (kind.value === "cash_floor") Object.assign(spec, { floor_minor: Math.round(n * 100), currency: "CAD", days: 30 });
+    if (kind.value === "cash_floor") {
+      const cur = (await call("settings_get")).currency ?? "CAD";
+      Object.assign(spec, { floor_minor: Math.round(n * 10 ** EXP_OF(cur)), currency: cur, days: 30 });
+    }
     await exec("radar", { cmd: "save_rule", id: crypto.randomUUID(), name: name.value.trim() || KINDS[kind.value], spec_json: JSON.stringify(spec) });
     done();
   } }]);

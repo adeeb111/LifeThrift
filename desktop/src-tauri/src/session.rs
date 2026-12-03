@@ -66,9 +66,20 @@ pub fn create(dir: &Path, passphrase: &str, device_name: &str) -> Result<(Sessio
         recovery: lt_crypto::wrap(&vk, recovery.as_bytes(), "recovery").map_err(|e| e.to_string())?,
         device_sealed_b64: keys::seal_device(&vk, &device)?,
     };
-    let mut vault = open(dir, &vk, &k)?;
-    keys::save(dir, &k)?;
-    seed(&mut vault).map_err(|e| e.to_string())?;
+    // If anything fails half way, leave nothing behind: a database without its keys
+    // would block making a new vault and could never be opened.
+    let undo = |e: String| {
+        let _ = std::fs::remove_file(dir.join(keys::FILE));
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(dir.join(format!("{}{ext}", keys::DB)));
+        }
+        e
+    };
+    let mut vault = open(dir, &vk, &k).map_err(undo)?;
+    if let Err(e) = keys::save(dir, &k).and_then(|_| seed(&mut vault).map_err(|e| e.to_string())) {
+        drop(vault);
+        return Err(undo(e));
+    }
     Ok((Session { vault, vk, keys: k, device, data_dir: dir.to_path_buf() }, recovery.to_string()))
 }
 
@@ -295,7 +306,7 @@ pub fn start_quote_loop(app: AppHandle) {
         if let Some(s) = guard.as_mut() {
             let n = crate::api::record_quotes(s, &syms, &quotes);
             let local_hour = chrono::Timelike::hour(&chrono::Local::now());
-            let alerts = lt_radar::run(&mut s.vault, chrono::Utc::now(), local_hour).unwrap_or_default();
+            let alerts = lt_radar::run(&mut s.vault, chrono::Utc::now(), chrono::Local::now().date_naive(), local_hour).unwrap_or_default();
             let _ = app.emit("quotes", n);
             if !alerts.is_empty() {
                 let _ = app.emit("alerts", &alerts);

@@ -31,8 +31,8 @@ pub fn net_worth(v: &Vault, as_of: NaiveDate, currency: Currency, rates: &[FxRat
         if m.currency == currency {
             return Ok(Some(m.minor));
         }
-        match rates.iter().filter(|r| r.from == m.currency && r.to == currency && r.as_of <= as_of).max_by_key(|r| r.as_of) {
-            Some(r) => Ok(Some(m.convert(r, Rounding::HalfEven)?.minor)),
+        match lt_core::find_rate(rates, m.currency, currency, as_of) {
+            Some(r) => Ok(Some(m.convert(&r, Rounding::HalfEven)?.minor)),
             None => {
                 missing.push(m.currency.to_string());
                 Ok(None)
@@ -96,19 +96,20 @@ pub fn cash_forecast(v: &Vault, today: NaiveDate, days: i64, currency: Currency)
     let mut known: Vec<(NaiveDate, i64)> = vec![];
     if v.enabled(lt_household::KEY)? {
         let mut st = v.conn().prepare(
-            "SELECT due_on, recurrence, amount_minor FROM obligation WHERE done=0 AND amount_minor IS NOT NULL AND currency=?1",
+            "SELECT due_on, recurrence, amount_minor, anchor_day FROM obligation WHERE done=0 AND amount_minor IS NOT NULL AND currency=?1",
         )?;
-        let obs: Vec<(String, Option<String>, i64)> = st
-            .query_map(params![currency.code()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        let obs: Vec<(String, Option<String>, i64, Option<u32>)> = st
+            .query_map(params![currency.code()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
-        for (due, rec, amt) in obs {
+        for (due, rec, amt, anchor) in obs {
             let mut d = parse_date(&due);
+            let anchor = anchor.unwrap_or_else(|| d.day());
             while d <= end {
                 if d > today {
                     *events.entry(d).or_default() -= amt;
                     known.push((d, amt));
                 }
-                match rec.as_deref().and_then(|r| lt_household::next_due(d, r)) {
+                match rec.as_deref().and_then(|r| lt_household::next_due_on(d, r, anchor)) {
                     Some(n) => d = n,
                     None => break,
                 }

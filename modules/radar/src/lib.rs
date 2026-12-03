@@ -272,11 +272,11 @@ fn eval(v: &Vault, spec: &RuleSpec, today: NaiveDate, now: DateTime<Utc>) -> Res
 
 /// Run every enabled rule. Alerts are a device-local cache (recomputable, never synced).
 /// Returns only new alerts. A broken rule never stops the others.
-pub fn run(v: &mut Vault, now: DateTime<Utc>, local_hour: u32) -> Result<Vec<Alert>> {
+/// `today` is the person's local date (a UTC date is a day off every evening in Ottawa).
+pub fn run(v: &mut Vault, now: DateTime<Utc>, today: chrono::NaiveDate, local_hour: u32) -> Result<Vec<Alert>> {
     if !v.enabled(KEY)? {
         return Ok(vec![]);
     }
-    let today = now.date_naive();
     let rules: Vec<(String, String, String, Option<String>)> = {
         let mut st = v.conn().prepare("SELECT id,name,spec_json,last_fired FROM rule WHERE enabled=1")?;
         let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;

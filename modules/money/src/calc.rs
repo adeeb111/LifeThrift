@@ -305,6 +305,9 @@ pub fn amortize(principal: Money, annual_rate: Decimal, per_year: u32, payment: 
         total_int += int;
         sched.push((n, Money::from_minor(int, cur), Money::from_minor(princ, cur), Money::from_minor(bal, cur)));
     }
+    if bal > 0 {
+        return Err(lt_core::CoreError::Invalid("at this payment the loan isn't paid off within 60 years".into()));
+    }
     Ok(Amortization {
         payments: n,
         total_interest: Money::from_minor(total_int, cur),

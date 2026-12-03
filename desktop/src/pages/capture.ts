@@ -1,6 +1,6 @@
 // Capture: receipts and bank/broker files in; review what was read; confirm matches.
 import { call, exec, pickFile, saveFile } from "../api";
-import { amt, busy, card, empty, field, h, icon, isoToday, modal, money, shortDate, tabs, toast, toMinor, type Money } from "../ui";
+import { amt, busy, card, empty, field, h, icon, isoToday, modal, money, shortDate, tabs, toast, toMinor, EXP_OF, type Money } from "../ui";
 import { go } from "../main";
 import { coverageCard } from "../review";
 
@@ -110,18 +110,19 @@ async function editReceipt(d: Draft, root: HTMLElement) {
   const cur = d.total?.currency ?? "CAD";
   const merchant = h("input", { value: d.merchant });
   const date = h("input", { type: "date", value: d.date });
-  const total = h("input", { value: d.total ? (d.total.minor / 100).toFixed(2) : "", inputmode: "decimal" });
-  const tax = h("input", { value: d.tax ? (d.tax.minor / 100).toFixed(2) : "", inputmode: "decimal" });
+  const plain = (m: number) => { const e = EXP_OF(cur); return (m / 10 ** e).toFixed(e); };
+  const total = h("input", { value: d.total ? plain(d.total.minor) : "", inputmode: "decimal" });
+  const tax = h("input", { value: d.tax ? plain(d.tax.minor) : "", inputmode: "decimal" });
   const lines = d.lines.map((l: any) => ({ ...l }));
   const list = h("div", {});
   const sum = h("div", { class: "small" });
   const redraw = () => {
     const lineTotal = lines.reduce((a: number, l: any) => a + l.amount.minor - l.discount.minor, 0);
-    const t = toMinor(total.value) ?? 0, x = toMinor(tax.value) ?? 0;
+    const t = toMinor(total.value, cur) ?? 0, x = toMinor(tax.value, cur) ?? 0;
     const ok = lineTotal + x === t;
     sum.replaceChildren(h("span", { class: ok ? "tag ok" : "tag warn" }, ok ? "adds up" : `off by ${money({ minor: t - lineTotal - x, currency: cur })}`));
     list.replaceChildren(...lines.map((l: any, i: number) => {
-      const a = h("input", { value: ((l.amount.minor - l.discount.minor) / 100).toFixed(2), style: "width:90px;text-align:right", onchange: (e: Event) => { const v = toMinor((e.target as HTMLInputElement).value); if (v !== null) { l.amount = { minor: v, currency: cur }; l.discount = { minor: 0, currency: cur }; redraw(); } } });
+      const a = h("input", { value: plain(l.amount.minor - l.discount.minor), style: "width:90px;text-align:right", onchange: (e: Event) => { const v = toMinor((e.target as HTMLInputElement).value, cur); if (v !== null) { l.amount = { minor: v, currency: cur }; l.discount = { minor: 0, currency: cur }; redraw(); } } });
       return h("div", { class: "row" }, h("input", { class: "grow", value: l.raw_text, oninput: (e: Event) => { l.raw_text = (e.target as HTMLInputElement).value; l.product = null; } }), a,
         h("button", { class: "btn icon ghost", "aria-label": "Remove line", onclick: () => { lines.splice(i, 1); redraw(); } }, icon("trash")));
     }));
@@ -133,14 +134,14 @@ async function editReceipt(d: Draft, root: HTMLElement) {
     h("div", { class: "grid g4" }, field("Store", merchant), field("Date", date), field("Tax", tax), field("Total", total)), sum, list,
     h("button", { class: "btn ghost", onclick: () => { lines.push({ raw_text: "", quantity: "1", amount: { minor: 0, currency: cur }, discount: { minor: 0, currency: cur }, product: null, unit: null, unit_price: null, bbox: null }); redraw(); } }, icon("plus"), "Line")),
     [{ label: "Save", primary: true, run: async () => {
-      const t = toMinor(total.value);
+      const t = toMinor(total.value, cur);
       if (!merchant.value.trim() || t === null) { toast("Store and total are needed", true); return false; }
-      const tx = toMinor(tax.value);
+      const tx = toMinor(tax.value, cur);
       const receipt = { id: d.id, document_id: d.document_id, merchant: merchant.value.trim(), purchased_on: date.value, currency: cur,
         subtotal: null, tax: tx !== null ? { minor: tx, currency: cur } : null, total: { minor: t, currency: cur }, lines };
       const out = await call("receipt_save", { receipt, accept: true });
       toast(out.outcome.message ?? "Saved");
-      if (!out.outcome.message) go("groceries"); else { root.replaceChildren(); capture(root); }
+      go(out.outcome.message ? "capture" : "groceries");
     } }]);
 }
 

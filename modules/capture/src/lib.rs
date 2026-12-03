@@ -201,7 +201,11 @@ impl Feature for CaptureFeature {
                     "INSERT INTO receipt(id,document_id,merchant,purchased_on,currency,subtotal_minor,tax_minor,total_minor,review)
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
                      ON CONFLICT(id) DO UPDATE SET merchant=excluded.merchant,purchased_on=excluded.purchased_on,subtotal_minor=excluded.subtotal_minor,
-                       tax_minor=excluded.tax_minor,total_minor=excluded.total_minor,review=excluded.review",
+                       tax_minor=excluded.tax_minor,total_minor=excluded.total_minor,currency=excluded.currency,
+                       document_id=COALESCE(excluded.document_id,receipt.document_id),
+                       -- An accepted receipt saved again with the same total and still adding up stays accepted.
+                       review=CASE WHEN receipt.review='accepted' AND excluded.review='needs_review' AND receipt.total_minor=excluded.total_minor
+                                   THEN 'accepted' ELSE excluded.review END",
                     params![r.id, r.document_id, r.merchant, r.purchased_on.to_string(), r.currency.code(), r.subtotal.map(|m| m.minor), r.tax.map(|m| m.minor), r.total.minor, review],
                 )?;
                 tx.execute("DELETE FROM receipt_line WHERE receipt_id=?1", params![r.id])?;

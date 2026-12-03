@@ -4,12 +4,14 @@ import { call } from "../api";
 import { card, h, icon, money, shortDate, toast, toMinor } from "../ui";
 import { go } from "../main";
 
-type Field = { group: string; key: string; label: string; kind: "money" | "num" | "year" | "select"; value: string; placeholder?: string; hint?: string; checked?: string | null; stale?: boolean; options?: string[]; save: (raw: string) => void };
+type Field = { group: string; key: string; label: string; kind: "money" | "num" | "year" | "select"; value: string; placeholder?: string; hint?: string; checked?: string | null; stale?: boolean; options?: string[]; save: (raw: string) => boolean | void };
 
-const $ = (minor: number) => money({ minor, currency: "CAD" }, { whole: true });
+let CUR = "CAD";
+const $ = (minor: number) => money({ minor, currency: CUR }, { whole: true });
 const dollars = (minor: number | null | undefined) => (minor === null || minor === undefined ? "" : (minor / 100).toFixed(2).replace(/\.00$/, ""));
 
 export default async function inputs(root: HTMLElement) {
+  CUR = (await call("settings_get").catch(() => null))?.currency ?? "CAD";
   const d = await call("inputs");
   const year: number = d.tax_year;
   const A = new Map<string, any>(d.assumptions.map((a: any) => [a.key, a]));
@@ -27,16 +29,29 @@ export default async function inputs(root: HTMLElement) {
     fields.push({ group, key, label: `${a.label}${a.unit ? ` (${a.unit})` : ""}`, kind, value: a.value === null || a.value === undefined ? "" : String(a.value), hint: a.hint, checked: a.checked_on, stale: a.stale && !!a.hint, save: (raw) => { changes.assumptions[key] = raw.trim(); } });
   };
   const setting = (group: string, key: string, label: string, kind: Field["kind"], hint: string, options?: string[]) =>
-    fields.push({ group, key, label, kind, value: kind === "money" ? dollars(st[key] ? Number(st[key]) : null) : st[key] ?? (kind === "select" ? options?.[0] ?? "" : ""), hint, options, save: (raw) => { changes.settings[key] = kind === "money" ? String(toMinor(raw) ?? 0) : raw.trim(); } });
+    fields.push({ group, key, label, kind, value: kind === "money" ? dollars(st[key] ? Number(st[key]) : null) : st[key] ?? (kind === "select" ? options?.[0] ?? "" : ""), hint, options, save: (raw) => {
+      if (kind !== "money") { changes.settings[key] = raw.trim(); return; }
+      const m = raw.trim() ? toMinor(raw) : 0;
+      if (m === null) return false;
+      changes.settings[key] = String(m);
+    } });
   const slip = (key: string, label: string, where: string) => {
     const auto = filled.get(key);
-    fields.push({ group: "slips", key, label, kind: "money", value: dollars(ret[key]), placeholder: auto ? dollars(auto.amount.minor) : "0", hint: auto ? `Empty = ${$(auto.amount.minor)} from ${auto.from}` : where, save: (raw) => { changes.return[key] = raw.trim() ? toMinor(raw) : null; } });
+    fields.push({ group: "slips", key, label, kind: "money", value: dollars(ret[key]), placeholder: auto ? dollars(auto.amount.minor) : "0", hint: auto ? `Empty = ${$(auto.amount.minor)} from ${auto.from}` : where, save: (raw) => {
+      // Empty means "use the number found in your files"; text that isn't a number is refused, never saved as empty.
+      if (!raw.trim()) { changes.return[key] = null; return; }
+      const m = toMinor(raw);
+      if (m === null) return false;
+      changes.return[key] = m;
+    } });
   };
   const room = (plan: string, label: string, where: string, withUnused = false) => {
     const r = rooms[plan];
     const set = (part: string) => (raw: string) => {
+      const v = part === "year" ? Number(raw) : raw.trim() ? toMinor(raw) : 0;
+      if (v === null || !Number.isFinite(v)) return false;
       const cur = changes.rooms[plan] ?? { year: r?.year ?? new Date().getFullYear(), room: r?.room ?? 0, unused: r?.unused ?? 0 };
-      cur[part] = part === "year" ? Number(raw) : toMinor(raw) ?? 0;
+      cur[part] = v;
       changes.rooms[plan] = cur;
     };
     fields.push({ group: "room", key: `${plan}.room`, label, kind: "money", value: dollars(r?.room), hint: where, save: set("room") });
@@ -96,7 +111,15 @@ export default async function inputs(root: HTMLElement) {
     const el = f.kind === "select"
       ? h("select", {}, ...(f.options ?? []).map((o) => h("option", { value: o, selected: o === f.value }, o === "" ? "—" : o === "me" ? (names.me || "Me") : o === "partner" ? (names.partner || "Partner") : o === "shared" ? "Shared" : o))) as HTMLSelectElement
       : h("input", { value: f.value, inputmode: f.key.startsWith("name.") ? "text" : f.kind === "year" ? "numeric" : "decimal", placeholder: f.placeholder ?? (f.kind === "money" ? "0" : "") }) as HTMLInputElement;
-    const fire = () => { f.save(el.value); el.classList.add("changed"); mark(f.key); };
+    const fire = () => {
+      if (f.save(el.value) === false) {
+        el.classList.add("bad"); el.setAttribute("aria-invalid", "true");
+        toast(`${f.label}: type a number like 1234.56`, true);
+        return;
+      }
+      el.classList.remove("bad"); el.removeAttribute("aria-invalid");
+      el.classList.add("changed"); mark(f.key);
+    };
     el.addEventListener("change", fire);
     return el;
   };

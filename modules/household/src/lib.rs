@@ -51,15 +51,30 @@ impl HouseholdCmd {
 
 const RECURRENCES: &[&str] = &["weekly", "biweekly", "monthly", "quarterly", "yearly"];
 
-/// Next due date; month ends clamp (Jan 31 -> Feb 28/29).
+/// Next due date; month ends clamp (Jan 31 -> Feb 28/29). Chaining this drifts
+/// (Feb 28 -> Mar 28): use `next_due_on` with the original day where it repeats.
 pub fn next_due(due: NaiveDate, recurrence: &str) -> Option<NaiveDate> {
-    use chrono::{Duration, Months};
+    next_due_on(due, recurrence, chrono::Datelike::day(&due))
+}
+
+/// Next due date, kept on `anchor_day` of the month where the month has it.
+pub fn next_due_on(due: NaiveDate, recurrence: &str, anchor_day: u32) -> Option<NaiveDate> {
+    use chrono::Datelike;
+    let months = match recurrence {
+        "monthly" => 1,
+        "quarterly" => 3,
+        "yearly" => 12,
+        _ => return next_due_days(due, recurrence),
+    };
+    let first = due.with_day(1)?.checked_add_months(chrono::Months::new(months))?;
+    let last = first.checked_add_months(chrono::Months::new(1))?.pred_opt()?.day();
+    first.with_day(anchor_day.clamp(1, 31).min(last))
+}
+
+fn next_due_days(due: NaiveDate, recurrence: &str) -> Option<NaiveDate> {
     match recurrence {
-        "weekly" => Some(due + Duration::days(7)),
-        "biweekly" => Some(due + Duration::days(14)),
-        "monthly" => due.checked_add_months(Months::new(1)),
-        "quarterly" => due.checked_add_months(Months::new(3)),
-        "yearly" => due.checked_add_months(Months::new(12)),
+        "weekly" => Some(due + chrono::Duration::days(7)),
+        "biweekly" => Some(due + chrono::Duration::days(14)),
         _ => None,
     }
 }
@@ -84,7 +99,7 @@ impl Feature for HouseholdFeature {
         &["capture"]
     }
     fn migrations(&self) -> &'static [(u32, &'static str)] {
-        &[(1, include_str!("../schema/001.sql")), (2, include_str!("../schema/002.sql"))]
+        &[(1, include_str!("../schema/001.sql")), (2, include_str!("../schema/002.sql")), (3, include_str!("../schema/003.sql"))]
     }
 
     fn validate(&self, cmd: &Command) -> Result<()> {
@@ -126,17 +141,19 @@ impl Feature for HouseholdFeature {
             }
             HouseholdCmd::AddObligation { obligation: o } => {
                 tx.execute(
-                    "INSERT INTO obligation(id,title,kind,due_on,recurrence,amount_minor,currency,linked_asset,document_id,source_clause)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(id) DO NOTHING",
-                    params![o.id, o.title, o.kind, o.due_on.to_string(), o.recurrence, o.amount.map(|m| m.minor), o.amount.map(|m| m.currency.code().to_string()), o.linked_asset, o.document_id, o.source_clause],
+                    "INSERT INTO obligation(id,title,kind,due_on,recurrence,amount_minor,currency,linked_asset,document_id,source_clause,anchor_day)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(id) DO NOTHING",
+                    params![o.id, o.title, o.kind, o.due_on.to_string(), o.recurrence, o.amount.map(|m| m.minor), o.amount.map(|m| m.currency.code().to_string()), o.linked_asset, o.document_id, o.source_clause, chrono::Datelike::day(&o.due_on)],
                 )?;
             }
             HouseholdCmd::CompleteObligation { id } => {
-                let (due, rec): (String, Option<String>) = tx
-                    .query_row("SELECT due_on,recurrence FROM obligation WHERE id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+                let (due, rec, anchor): (String, Option<String>, Option<u32>) = tx
+                    .query_row("SELECT due_on,recurrence,anchor_day FROM obligation WHERE id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                     .optional()?
                     .ok_or_else(|| CoreError::NotFound(format!("obligation {id}")))?;
-                match rec.as_deref().and_then(|r| next_due(lt_core::parse_date(&due), r)) {
+                let due = lt_core::parse_date(&due);
+                let anchor = anchor.unwrap_or_else(|| chrono::Datelike::day(&due));
+                match rec.as_deref().and_then(|r| next_due_on(due, r, anchor)) {
                     Some(n) => tx.execute("UPDATE obligation SET due_on=?2 WHERE id=?1", params![id, n.to_string()])?,
                     None => tx.execute("UPDATE obligation SET done=1 WHERE id=?1", params![id])?,
                 };
@@ -166,3 +183,22 @@ pub fn item_name(v: &lt_core::Vault, raw: &str) -> String {
         .query_row("SELECT to_name FROM item_alias WHERE from_name=?1", params![base], |r| r.get::<_, String>(0))
         .unwrap_or(base)
 }
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    #[test]
+    fn month_end_bills_stay_at_month_end() {
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let mut x = d("2027-01-31");
+        let mut seen = vec![];
+        for _ in 0..3 {
+            x = next_due_on(x, "monthly", 31).unwrap();
+            seen.push(x.to_string());
+        }
+        assert_eq!(seen, ["2027-02-28", "2027-03-31", "2027-04-30"]);
+        assert_eq!(next_due(d("2026-12-05"), "weekly"), Some(d("2026-12-12")));
+        assert_eq!(next_due_on(d("2028-02-29"), "yearly", 29), Some(d("2029-02-28")));
+    }
+}
+

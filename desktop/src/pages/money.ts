@@ -137,13 +137,17 @@ async function bills(body: HTMLElement) {
     ...untracked.slice(0, 8).map((u) => h("div", { class: "row" }, h("span", { class: "grow" }, u.name), h("span", { class: "small muted" }, `every ~${u.recurring.cadence_days}d`),
       h("span", { class: "amt" }, money(u.recurring.typical)),
       h("button", { class: "btn", onclick: async (e: Event) => {
+        const row = (e.currentTarget as HTMLElement).closest(".row"); // read before the await: currentTarget is gone after it
+        const btn = e.currentTarget as HTMLButtonElement;
+        if (btn.disabled) return;
+        btn.disabled = true;
         const cad = u.recurring.cadence_days;
         const rec = cad <= 9 ? "weekly" : cad <= 18 ? "biweekly" : cad <= 45 ? "monthly" : cad <= 120 ? "quarterly" : "yearly";
         try {
           await exec("household", { cmd: "add_obligation", obligation: { id: crypto.randomUUID(), title: u.name, kind: "bill", due_on: u.recurring.next_expected, recurrence: rec, amount: { ...u.recurring.typical, minor: Math.abs(u.recurring.typical.minor) }, linked_asset: null, document_id: null, source_clause: null } });
-          (e.currentTarget as HTMLElement).closest(".row")?.remove();
+          row?.remove();
           toast(`Tracking ${u.name}`);
-        } catch (err) { toast(String(err), true); }
+        } catch (err) { btn.disabled = false; toast(String(err), true); }
       } }, icon("plus"), "Track")))) : null;
   body.replaceChildren(rows.length
     ? card("Repeating charges", "calendar", ...rows.map((r) => billRow(r, () => bills(body))))

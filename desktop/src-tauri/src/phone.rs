@@ -164,8 +164,8 @@ pub fn build(v: &Vault, t: NaiveDate) -> Result<Value, String> {
             if c == cur {
                 return Some(m.minor);
             }
-            let r = rates.iter().filter(|r| r.from == c && r.to == cur && r.as_of <= t).max_by_key(|r| r.as_of)?;
-            m.convert(r, lt_core::Rounding::HalfEven).ok().map(|x| x.minor)
+            let r = lt_core::find_rate(&rates, c, cur, t)?;
+            m.convert(&r, lt_core::Rounding::HalfEven).ok().map(|x| x.minor)
         };
         for k in lt_money::spending_by_category(v, first, t, c).map_err(s)? {
             let Some(m) = conv(k.spent) else { continue };
