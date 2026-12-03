@@ -92,7 +92,7 @@ pub fn parse(bytes: &[u8], account_id: &str, resolve: &mut dyn FnMut(&str, Curre
             (Err(_), TradeAction::Dividend | TradeAction::Fee | TradeAction::ReturnOfCapital) => match Money::parse(&get(c_amt), cur) {
                 Ok(a) => a.abs(),
                 Err(_) => {
-                    skipped.push((n, "no price or amount".into()));
+                    skipped.push((n, "no price or amount (dividends need an Amount column)".into()));
                     continue;
                 }
             },

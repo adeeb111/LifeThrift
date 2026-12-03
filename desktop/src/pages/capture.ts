@@ -40,7 +40,8 @@ async function inbox(body: HTMLElement, root: HTMLElement) {
           h("span", { class: "grow" }, r.merchant), h("span", { class: "small muted" }, shortDate(r.purchased_on)), amt({ ...r.total, minor: -r.total.minor }),
           r.review === "mismatch"
             ? h("button", { class: "btn", onclick: () => fixReceipt(r.id, root) }, icon("settings"), "Fix")
-            : h("button", { class: "btn", "aria-label": "Accept", onclick: async () => { try { await exec("capture", { cmd: "accept_receipt", id: r.id }); root.replaceChildren(); capture(root); } catch (e) { toast(String(e), true); } } }, icon("check"), "OK")))
+            : h("button", { class: "btn", "aria-label": "Accept", onclick: async () => { try { await exec("capture", { cmd: "accept_receipt", id: r.id }); go("capture"); } catch (e) { toast(String(e), true); } } }, icon("check"), "OK"),
+          h("button", { class: "btn ghost", title: "Not a receipt, or a copy: leave it out", "aria-label": "Reject", onclick: async () => { try { await exec("capture", { cmd: "reject_receipt", id: r.id }); toast("Left out"); go("capture"); } catch (e) { toast(String(e), true); } } }, icon("x"))))
       : [empty("All receipts checked")])));
 }
 
@@ -94,7 +95,8 @@ async function importReceipt(root: HTMLElement, given?: string) {
   toast("Reading receipt…");
   let res: any;
   try { res = await call("receipt_import", { path }); } catch (e) { return toast(String(e), true); }
-  if (res.duplicate) toast("Already have this file; reading it again");
+  if (res.existing_receipt) toast("You already have this receipt. Saving updates it, not adds another.");
+  else if (res.duplicate) toast("Already have this file; reading it again");
   const d = res.draft;
   await editReceipt({ id: "", document_id: res.document_id, merchant: d.merchant ?? "", date: d.date ?? isoToday(), total: d.total, tax: d.tax, lines: d.lines ?? [], problems: d.problems ?? [] }, root);
 }
@@ -163,7 +165,8 @@ export async function newAccount(kind = "chequing"): Promise<any | null> {
   const opening = h("input", { value: "0", inputmode: "decimal" });
   const since = h("input", { type: "date", value: isoToday() });
   let created: any = null;
-  await modal("New account", h("div", { class: "grid g2" }, field("Name", name), field("Type", k), field("Currency", cur), field("Balance on start date", opening), field("Start date", since)),
+  await modal("New account", h("div", { class: "grid g2" }, field("Name", name), field("Type", k), field("Currency", cur), field("Balance on start date", opening), field("Start date", since),
+    h("div", { class: "small muted", style: "grid-column:1/-1" }, icon("info"), " The balance on the start date. Statements from before it still import.")),
     [{ label: "Create", primary: true, run: async () => {
       const m = toMinor(opening.value, cur.value);
       if (!name.value.trim() || m === null) { toast("Name and balance are needed", true); return false; }
@@ -181,12 +184,34 @@ async function importBank(root: HTMLElement, given?: string) {
   if (!path) return;
   const acct = await chooseAccount();
   if (!acct) return;
+  await previewBank(root, path, acct);
+}
+
+async function previewBank(root: HTMLElement, path: string, acct: { id: string }, mapping?: any) {
   let res: any;
-  try { res = await call("import_preview", { path, account_id: acct.id }); } catch (e) { return toast(String(e), true); }
+  try { res = await call("import_preview", { path, account_id: acct.id, mapping: mapping ?? null }); } catch (e) { return toast(String(e), true); }
   const rows = res.preview.rows as any[];
   if (!rows.length) return offerSample(path);
   const skipped = res.preview.skipped as [number, string][];
-  const repeats: number[][] = res.preview.repeats ?? [];
+  // Same day, amount and name more than once: worth a look (CSV previews don't list these themselves).
+  const repeats: number[][] = res.preview.repeats ?? (() => {
+    const g = new Map<string, number[]>();
+    rows.forEach((r, i) => { const k = `${r.posted_on}|${r.amount.minor}|${r.counterparty ?? ""}`; g.set(k, [...(g.get(k) ?? []), i]); });
+    return [...g.values()].filter((x) => x.length > 1);
+  })();
+  // CSV only: two things a file can't tell us for sure. Offer a one-click switch for each.
+  const m = res.kind === "csv" ? res.preview.mapping : null;
+  const dm = m && ["%m/%d/%Y", "%d/%m/%Y", "%m/%d/%y", "%d/%m/%y"].includes(m.date_format);
+  const unsure = dm && rows.every((r) => Number(r.posted_on.slice(8, 10)) <= 12);
+  const swap = (f: string) => f.startsWith("%m") ? f.replace("%m/%d", "%d/%m") : f.replace("%d/%m", "%m/%d");
+  const switches = m ? h("div", { class: "row", style: "flex-wrap:wrap;gap:6px" },
+    unsure ? h("span", { class: "small warn" }, icon("alert"), ` Read as ${m.date_format.startsWith("%m") ? "month/day" : "day/month"}. Every date fits both ways.`) : null,
+    dm ? h("button", { class: "btn ghost small", onclick: () => { document.querySelector(".modal-back")?.remove(); previewBank(root, path, acct, { ...m, date_format: swap(m.date_format) }); } }, icon("calendar"), "Swap day and month") : null,
+    m.amount && ("Signed" in m.amount || "SignedInverted" in m.amount) ? h("button", { class: "btn ghost small", onclick: () => {
+      document.querySelector(".modal-back")?.remove();
+      const col = (m.amount.Signed ?? m.amount.SignedInverted).col;
+      previewBank(root, path, acct, { ...m, amount: "Signed" in m.amount ? { SignedInverted: { col } } : { Signed: { col } } });
+    } }, icon("sync"), "In and out look reversed") : null) : null;
   const check = res.preview.adds_up === true
     ? h("div", { class: "note" }, icon("check"), `Adds up: opening ${money(res.preview.opening)} → closing ${money(res.preview.closing)}`)
     : res.preview.adds_up === false
@@ -198,7 +223,7 @@ async function importBank(root: HTMLElement, given?: string) {
   const ins = rows.filter((r) => r.amount.minor > 0).reduce((a, r) => a + r.amount.minor, 0);
   const outs = rows.filter((r) => r.amount.minor < 0).reduce((a, r) => a + r.amount.minor, 0);
   const cur = rows[0]?.amount.currency ?? "CAD";
-  await modal(`${rows.length} transactions found`, h("div", { class: "grid", style: "gap:10px" }, check, rep,
+  await modal(`${rows.length} transactions found`, h("div", { class: "grid", style: "gap:10px" }, check, rep, switches,
     h("div", { class: "grid g3" }, card("In", "arrowDown", amt({ minor: ins, currency: cur })), card("Out", "arrowUp", amt({ minor: outs, currency: cur })), card("Skipped", "alert", h("b", {}, String(skipped.length)))),
     skipped.length ? h("div", { class: "small muted" }, skipped.slice(0, 5).map(([n, why]) => `row ${n}: ${why}`).join(" · ")) : null,
     h("table", {}, h("tbody", {}, ...rows.slice(0, 12).map((r, i) => h("tr", {}, h("td", {}, shortDate(r.posted_on)), h("td", {}, r.counterparty ?? "",

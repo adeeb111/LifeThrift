@@ -366,6 +366,18 @@ pub fn clean_name(raw: &str) -> String {
     if let Some(b) = brand(raw) {
         return b.name.to_string();
     }
+    // Card payments come in many wordings ("PAYMENT THANK YOU", "PAYMENT - VISA"); stripping
+    // the bank words leaves "Thank You" or a card name. Call them what they are.
+    let up = raw.to_uppercase();
+    if up.contains("PAYMENT") && !up.contains("E-TRANSFER") {
+        let rest: Vec<&str> = up
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|w| !w.is_empty() && !["PAYMENT", "PYMT", "THANK", "YOU", "MERCI", "VISA", "MASTERCARD", "MC", "AMEX", "CARD", "CREDIT", "RECEIVED", "PAIEMENT"].contains(w))
+            .collect();
+        if rest.is_empty() {
+            return "Card payment".into();
+        }
+    }
     let s = strip_processor(raw);
     let words: Vec<String> = s
         .split(|c: char| c.is_whitespace() || c == '*' || c == '#' || c == '/')

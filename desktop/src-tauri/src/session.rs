@@ -137,7 +137,14 @@ pub fn unlock(dir: &Path, how: Unlock) -> Result<Session, String> {
 }
 
 /// New passphrase (needs the vault open). The recovery secret stays the same.
-pub fn change_passphrase(s: &mut Session, new: &str) -> Result<(), String> {
+/// `current` is the passphrase now in use, or the recovery secret (for someone who forgot it):
+/// an unlocked or remembered PC alone isn't enough to take over the vault.
+pub fn change_passphrase(s: &mut Session, current: &str, new: &str) -> Result<(), String> {
+    let ok = lt_crypto::unwrap(&s.keys.passphrase, current.as_bytes()).is_ok()
+        || lt_crypto::unwrap(&s.keys.recovery, lt_crypto::normalize_recovery(current).as_bytes()).is_ok();
+    if !ok {
+        return Err("that isn't your current passphrase or recovery secret".into());
+    }
     if new.chars().count() < 10 {
         return Err("use at least 10 characters".into());
     }

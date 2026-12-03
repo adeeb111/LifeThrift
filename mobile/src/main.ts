@@ -91,8 +91,9 @@ async function show(file: Uint8Array, k: PhoneKey) {
   if (s.version !== 1 || !s.today || !s.why || !s.spending) throw new Error("This summary is from a newer LifeThrift. Update the app on this phone.");
   snapshot = { ...s, needs: s.needs ?? [], recent: s.recent ?? [] };
   key = k;
+  // A refresh keeps you where you were; opening for the first time starts on Today.
+  if (sample || !snapshot.made_at || snapshot === demo) current = "today";
   sample = false;
-  current = "today";
   render();
 }
 
@@ -113,9 +114,11 @@ function pickFile() {
     }
     const b = new Uint8Array(await f.arrayBuffer());
     if (key && sameSalt(key, peek(b))) {
-      try { await show(b, key); await store.putFile(b); return toast("Updated"); } catch { /* fall through to passphrase */ }
+      try { await show(b, key); await store.putFile(b); await store.clearPending(); return toast("Updated"); } catch { /* fall through to passphrase */ }
     }
-    lockScreen(b);
+    // Kept until it opens, so a reload asks again instead of quietly showing the older summary.
+    await store.putPending(b);
+    lockScreen(b, !!key);
   });
   document.body.append(inp);
   inp.click();
@@ -135,14 +138,14 @@ function welcome() {
     h("p", { class: "muted" }, "Your money, from your PC"),
     h("div", { class: "steps" },
       step("monitor", "PC: Vault › Settings › Phone"),
-      step("cloud", "Pick a folder Drive or OneDrive syncs"),
+      step("cloud", "Pick a folder your cloud app syncs"),
       step("smartphone", "Here: open LifeThrift.ltphone")),
     h("button", { class: "primary", onclick: pickFile }, icon("folder-open", 18), " Open summary"),
     h("button", { class: "link", onclick: () => { sample = true; snapshot = demo; render(); } }, "See a sample"),
     h("p", { class: "hint center" }, icon("shield", 14), " Locked on your PC, opened only on this phone")));
 }
 
-function lockScreen(file: Uint8Array) {
+function lockScreen(file: Uint8Array, changed = false) {
   const inp = h("input", { type: "password", placeholder: "Phone passphrase", "aria-label": "Phone passphrase", autocomplete: "current-password" }) as HTMLInputElement;
   const remember = h("input", { type: "checkbox", checked: true }) as HTMLInputElement;
   const err = h("p", { class: "warn small", role: "alert" });
@@ -156,6 +159,7 @@ function lockScreen(file: Uint8Array) {
       const k = await derive(inp.value, hd.salt, hd.iterations);
       await show(file, k);
       await store.putFile(file);
+      await store.clearPending();
       if (remember.checked) await store.putKey(k); else await store.forgetKey();
     } catch (e) {
       err.textContent = (e as Error).message === "wrong passphrase" ? "That passphrase doesn't open it" : (e as Error).message;
@@ -167,15 +171,19 @@ function lockScreen(file: Uint8Array) {
   inp.addEventListener("keydown", (e) => e.key === "Enter" && go_());
   app.replaceChildren(h("div", { class: "lock" },
     h("img", { src: "./logo.png", alt: "" }), h("h1", {}, "LifeThrift"),
+    changed ? h("p", { class: "muted center" }, "This summary has a new passphrase. Type the one you set on your PC.") : null,
     inp, err,
     h("label", { class: "check" }, remember, h("span", {}, "Remember on this phone")),
     btn,
     h("button", { class: "link", onclick: pickFile }, "Open a different file"),
+    changed ? h("button", { class: "link", onclick: async () => { await store.clearPending(); start(); } }, "Show the older one") : null,
     h("p", { class: "hint center" }, icon("shield", 14), " Opened on this phone only")));
   setTimeout(() => inp.focus(), 50);
 }
 
 async function start() {
+  const pending = await store.getPending();
+  if (pending) return lockScreen(pending, true);
   const file = await store.getFile();
   if (!file) return welcome();
   const k = await store.getKey();
@@ -187,5 +195,8 @@ async function start() {
 
 // Opens without a connection once it has been opened once (not in dev, where files change).
 if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("./sw.js").catch(() => {});
-try { document.documentElement.dataset.theme = localStorage.getItem("theme") ?? "light"; } catch { /* private mode */ }
+// Follow the phone's light/dark setting until the person picks one here.
+let saved: string | null = null;
+try { saved = localStorage.getItem("theme"); } catch { /* private mode */ }
+document.documentElement.dataset.theme = saved ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 start();

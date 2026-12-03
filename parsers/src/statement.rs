@@ -104,6 +104,10 @@ fn is_noise_line(t: &str) -> bool {
         || (l.chars().filter(|c| c.is_ascii_digit()).count() > 10 && !l.contains(' '))
         || l.starts_with('*') && l.ends_with('*')
         || l.starts_with("sbsav")
+        // Statement summary lines, never a payee ("Closing balance $3,874.25", "Total deposits").
+        || ["opening balance", "closing balance", "balance forward", "previous balance", "new balance", "total ", "totals", "statement period", "ending balance", "beginning balance"]
+            .iter()
+            .any(|w| l.starts_with(w))
 }
 
 /// Text-layer PDF statement -> transactions.

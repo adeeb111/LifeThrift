@@ -153,6 +153,28 @@ pub fn find_matches(v: &mut Vault) -> Result<Vec<Suggestion>> {
         Ok(kept)
         })?;
         let mut kept = kept;
+        // A transfer with only one possible partner, both sides within 3 days, is linked
+        // straight away: a year of "$200 to savings" shouldn't need twelve clicks, and until
+        // linked it counts as spending on one side and income on the other.
+        let mut uses: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for s in &kept {
+            *uses.entry(s.left_id.as_str()).or_default() += 1;
+            *uses.entry(s.right_id.as_str()).or_default() += 1;
+        }
+        let date_of: std::collections::HashMap<&str, chrono::NaiveDate> = txns.iter().map(|t| (t.id.as_str(), t.date)).collect();
+        let sure: Vec<(String, String)> = kept
+            .iter()
+            .filter(|s| s.left_kind == "transfer" && uses[s.left_id.as_str()] == 1 && uses[s.right_id.as_str()] == 1)
+            .filter(|s| match (date_of.get(s.left_id.as_str()), date_of.get(s.right_id.as_str())) {
+                (Some(a), Some(b)) => (*a - *b).num_days().abs() <= 3,
+                _ => false,
+            })
+            .map(|s| (s.left_id.clone(), s.right_id.clone()))
+            .collect();
+        for (l, r) in &sure {
+            v.execute(crate::CaptureCmd::ResolveMatch { left_kind: "transfer".into(), left_id: l.clone(), right_kind: "txn".into(), right_id: r.clone(), accept: true }.into_command())?;
+        }
+        kept.retain(|s| !(s.left_kind == "transfer" && sure.iter().any(|(l, r)| *l == s.left_id && *r == s.right_id)));
         kept.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
         Ok(kept)
     }

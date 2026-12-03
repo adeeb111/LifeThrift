@@ -15,6 +15,10 @@ export default function today(s: Snapshot): HTMLElement {
   const compare = s.why.this_total.minor > 0 && s.why.base_total.minor > 0;
   const made = new Date(s.made_at);
   const age = (Date.now() - made.getTime()) / 3_600_000;
+  const fresh = h("button", { class: `fresh ${age > 48 ? "warn" : ""}`, onclick: app_.refresh },
+    icon("refresh-cw", 14), ` From your PC · ${made.toLocaleString("en-CA", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`);
+  // Day one: nothing imported yet. Say what to do, not "Tight, $0 a day".
+  if (t.empty) return h("div", {}, fresh, h("div", { class: "empty" }, icon("monitor", 40), h("p", {}, "Add this month's bank statement on your PC"), h("p", { class: "small" }, "Then open the newer summary here")));
   return h("div", {},
     h("button", { class: `fresh ${age > 48 ? "warn" : ""}`, onclick: app_.refresh },
       icon("refresh-cw", 14), ` From your PC · ${made.toLocaleString("en-CA", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`),

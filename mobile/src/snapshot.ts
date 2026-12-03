@@ -16,6 +16,7 @@ export interface Snapshot {
     plan: Money; // money in, projected
     day: number;
     days_in_month: number;
+    empty?: boolean; // nothing imported this month yet
     low_data?: boolean; // under 2 months of statements: rough
   };
   needs: { icon: string; text: string; detail?: string; warn?: boolean }[];

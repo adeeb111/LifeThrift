@@ -321,11 +321,16 @@ impl Feature for MoneyFeature {
                 if amount_of(tx, &id)? != expected.minor {
                     return Err(CoreError::Conflict("amount".into()));
                 }
+                // Money out stays money out: a typo shouldn't turn a bill into income.
+                if new.minor == 0 || new.minor.signum() != expected.minor.signum() {
+                    return bad("the new amount must be the same kind (money in or money out) and not zero");
+                }
                 tx.execute("UPDATE txn SET amount_minor=?2 WHERE id=?1", params![id, new.minor])?;
             }
             MoneyCmd::VoidTransaction { id } => {
-                if tx.execute("UPDATE txn SET status='void' WHERE id=?1", params![id])? == 0 {
-                    return Err(CoreError::NotFound(format!("transaction {id}")));
+                if tx.execute("UPDATE txn SET status='void' WHERE id=?1 AND status!='void'", params![id])? == 0 {
+                    amount_of(tx, &id)?; // NotFound if it doesn't exist
+                    return bad("already removed");
                 }
             }
             MoneyCmd::LinkTransfer { from_txn, to_txn } => {

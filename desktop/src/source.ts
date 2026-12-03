@@ -1,8 +1,8 @@
 // Source explorer: tap any transaction to see where the number came from —
 // the original bank text, the file and row, whether that file added up, and
 // any receipt matched to it. Opens the original file on request.
-import { call } from "./api";
-import { amt, h, icon, modal, money, shortDate, toast } from "./ui";
+import { call, exec } from "./api";
+import { amt, h, icon, modal, money, shortDate, toast, toMinor, EXP_OF } from "./ui";
 
 export async function showSource(id: string) {
   let s: any;
@@ -29,6 +29,24 @@ export async function showSource(id: string) {
   if (f?.document_id) actions.push({ label: "Open statement", run: () => openDoc(f.document_id).then(() => false) });
   if (s.receipt?.document_id) actions.push({ label: "Open receipt", primary: !f?.document_id, run: () => openDoc(s.receipt.document_id).then(() => false) });
   if (!docId) body.append(h("div", { class: "small muted" }, "The original file wasn't kept for this one (imported before files were saved)."));
+  // Fix a bad line: change the amount (stays money in or out) or remove it from totals.
+  if (s.status !== "void") {
+    const cur = s.amount.currency, e = EXP_OF(cur);
+    const box = h("input", { value: (Math.abs(s.amount.minor) / 10 ** e).toFixed(e), inputmode: "decimal", style: "width:110px", "aria-label": "Amount" }) as HTMLInputElement;
+    body.append(h("div", { class: "row", style: "margin-top:8px" }, icon("edit"), h("span", { class: "muted", style: "width:110px" }, "Fix amount"), box,
+      h("button", { class: "btn ghost small", onclick: async () => {
+        const m = toMinor(box.value, cur);
+        if (m === null || m <= 0) return toast("Type the amount without a sign, like 42.50", true);
+        const signed = s.amount.minor < 0 ? -m : m;
+        if (signed === s.amount.minor) return;
+        try { await exec("money", { cmd: "edit_transaction_amount", id, expected: s.amount, new: { minor: signed, currency: cur } }); toast("Amount changed"); }
+        catch (err) { toast(String(err), true); }
+      } }, "Save")));
+    actions.push({ label: "Remove from totals", run: async () => {
+      await exec("money", { cmd: "void_transaction", id });
+      toast("Removed. It stays in the file but doesn't count.");
+    } });
+  }
   await modal("Where this came from", body, actions);
 }
 

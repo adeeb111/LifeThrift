@@ -170,7 +170,7 @@ function recoverDialog() {
     await shell();
     // The passphrase was forgotten: set a new one now, so the secret isn't needed every start.
     const { changePass } = await import("./pages/vault");
-    await changePass();
+    await changePass(sec.value);
   } }]);
 }
 
@@ -179,7 +179,7 @@ async function restoreDialog() {
   const path = await pickFile("LifeThrift backup", ["ltbackup"]);
   if (!path) return;
   const sec = h("input", { placeholder: "Recovery secret or passphrase", type: "password" });
-  modal("Restore backup", field("Secret", sec), [{ label: "Restore", primary: true, run: async () => { await call("restore", { path, secret: sec.value, replace: true }); toast("Restored"); shell(); } }]);
+  modal("Restore backup", field("Secret", sec), [{ label: "Restore", primary: true, run: async () => { await call("restore", { path, secret: sec.value, replace: true }); toast("Restored. From now on use the passphrase you had when this backup was made."); shell(); } }]);
 }
 
 theme();

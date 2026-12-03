@@ -42,12 +42,13 @@ async function safety(body: HTMLElement) {
   ));
 }
 
-export async function changePass() {
+export async function changePass(current = "") {
+  const c = h("input", { type: "password", autocomplete: "current-password", value: current });
   const a = h("input", { type: "password", autocomplete: "new-password" });
   const b = h("input", { type: "password", autocomplete: "new-password" });
-  await modal("New passphrase", h("div", { class: "grid g2" }, field("New", a), field("Again", b)), [{ label: "Change", primary: true, run: async () => {
+  await modal("New passphrase", h("div", { class: "grid", style: "gap:8px" }, current ? null : field("Current passphrase or recovery secret", c), h("div", { class: "grid g2" }, field("New", a), field("Again", b))), [{ label: "Change", primary: true, run: async () => {
     if (a.value !== b.value) { toast("They don't match", true); return false; }
-    await call("change_passphrase", { new: a.value });
+    await call("change_passphrase", { current: c.value, new: a.value });
     toast("Passphrase changed. Your recovery secret still works.");
   } }]);
 }
@@ -81,7 +82,7 @@ async function phoneCard(redo: () => void): Promise<HTMLElement> {
   const run = async (args: any, msg: string) => { try { await call("phone_set", args); toast(msg); redo(); } catch (e) { toast(String(e), true); } };
   if (!p.on) {
     return card("Phone", "phone",
-      h("div", { class: "small muted" }, "Pick a folder your Google Drive, OneDrive, iCloud or Dropbox app syncs. Your phone opens a locked summary from it."),
+      h("div", { class: "small muted" }, "Pick a folder your Google Drive, OneDrive, iCloud or Dropbox app syncs. Your phone opens a locked summary from it at ", h("b", {}, p.app_url), "."),
       h("button", { class: "btn primary", style: "margin-top:8px", onclick: async () => {
         const folder = await pickFolder(); if (!folder) return;
         const passphrase = await ask("Phone passphrase"); if (!passphrase) return;
@@ -92,7 +93,12 @@ async function phoneCard(redo: () => void): Promise<HTMLElement> {
   return card("Phone", "phone",
     h("div", { class: "row" }, icon("folder"), h("span", { class: "grow", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: p.folder }, p.folder)),
     h("div", { class: "row small muted" }, icon("refresh"), h("span", { class: "grow" }, `Updated ${when}`), p.received ? h("span", {}, icon("receipt"), ` ${p.received} from phone`) : null),
-    p.unreadable ? h("div", { class: "note warn" }, icon("alert"), ` ${p.unreadable} phone receipt${p.unreadable > 1 ? "s" : ""} won't open. Sent before a passphrase change? Snap again.`) : null,
+    !p.folder_ok ? h("div", { class: "note warn" }, icon("alert"), " The folder isn't there. Renamed or moved? Pick it again.")
+      : p.error ? h("div", { class: "note warn" }, icon("alert"), ` Couldn't update the phone: ${p.error}`) : null,
+    p.unreadable ? h("div", { class: "note warn" }, icon("alert"), ` ${p.unreadable} file${p.unreadable > 1 ? "s" : ""} in the folder won't open: an old passphrase, or not a receipt.`,
+      h("button", { class: "btn ghost small", onclick: async () => { try { const r = await call("phone_set_aside"); toast(`${r.moved} moved to "LifeThrift unopened"`); redo(); } catch (e) { toast(String(e), true); } } }, "Move aside")) : null,
+    h("div", { class: "row small" }, icon("phone"), h("span", { class: "grow" }, "On your phone, open ", h("b", {}, p.app_url)),
+      h("button", { class: "btn ghost small", title: "Copy", onclick: async () => { try { await navigator.clipboard.writeText(p.app_url); toast("Copied"); } catch { toast(p.app_url); } } }, icon("copy"))),
     h("div", { class: "row", style: "margin-top:6px;flex-wrap:wrap" },
       h("button", { class: "btn", onclick: async () => { try { await call("phone_update"); toast("Updated"); redo(); } catch (e) { toast(String(e), true); } } }, icon("refresh"), "Update now"),
       h("button", { class: "btn ghost", onclick: async () => { const d = await pickFolder(); if (d) await run({ folder: d }, "Folder changed"); } }, icon("folder"), "Folder"),
@@ -104,7 +110,12 @@ async function phoneCard(redo: () => void): Promise<HTMLElement> {
 async function settings(body: HTMLElement, redo: () => void) {
   const s = await call("settings_get");
   const cur = h("select", {}, ...["CAD", "USD", "BDT", "EUR", "GBP", "INR"].map((c) => h("option", { value: c, selected: c === s.currency }, c)));
-  cur.addEventListener("change", async () => { await call("settings_set", { base_currency: cur.value }); toast("Saved"); });
+  cur.addEventListener("change", async () => {
+    await call("settings_set", { base_currency: cur.value });
+    // Amounts in other currencies need a rate, or they're left out of totals.
+    try { const r = await call("fx_refresh"); toast(`Saved. ${r.updated} exchange rates updated.`); }
+    catch { toast("Saved. Update exchange rates so accounts in other currencies still count.", true); }
+  });
   const pace = h("select", {}, ...[["60", "Every hour"], ["15", "Every 15 min (free plans)"], ["5", "Every 5 min (paid)"], ["1", "Every minute (paid)"]].map(([v, l]) => h("option", { value: v, selected: String(s.quote_pace?.every_min ?? 15) === v }, l)));
   pace.addEventListener("change", async () => { await call("settings_set", { quote_pace: { every_min: Number(pace.value), background: false } }); toast("Saved"); });
   body.replaceChildren(h("div", { class: "grid g2" },
