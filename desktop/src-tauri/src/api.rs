@@ -194,17 +194,35 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 return Err("a vault already exists here; confirm replace first".into());
             }
             let r = backup::read(&PathBuf::from(text(&args, "path")?), text(&args, "secret")?)?;
+            let secret = text(&args, "secret")?;
+            let open = |dir: &std::path::Path| session::unlock(dir, Unlock::Recovery(secret)).or_else(|_| session::unlock(dir, Unlock::Passphrase(secret)));
+            // Prove the backup opens before touching anything: restore it into a side folder first.
+            let trial = d.join("restore-check");
+            let _ = std::fs::remove_dir_all(&trial);
+            std::fs::create_dir_all(&trial).map_err(s)?;
+            std::fs::write(trial.join(keys::DB), &r.db).map_err(s)?;
+            keys::save(&trial, &r.keys)?;
+            if let Err(e) = open(&trial) {
+                let _ = std::fs::remove_dir_all(&trial);
+                return Err(format!("this backup doesn't open ({e}); your vault was not changed"));
+            }
             *state.session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            // Keep the old vault with its own keys, so it can still be opened later.
+            let stamp = Utc::now().format("%Y%m%d%H%M%S");
             let db = d.join(keys::DB);
             if db.exists() {
-                let _ = std::fs::rename(&db, d.join(format!("vault-before-restore-{}.ltdb", Utc::now().format("%Y%m%d%H%M%S"))));
+                let _ = std::fs::rename(&db, d.join(format!("vault-before-restore-{stamp}.ltdb")));
+            }
+            if d.join(keys::FILE).exists() {
+                let _ = std::fs::rename(d.join(keys::FILE), d.join(format!("keys-before-restore-{stamp}.json")));
             }
             for ext in ["-wal", "-shm"] {
                 let _ = std::fs::remove_file(d.join(format!("{}{ext}", keys::DB)));
             }
-            std::fs::write(&db, &r.db).map_err(s)?;
+            std::fs::rename(trial.join(keys::DB), &db).or_else(|_| std::fs::write(&db, &r.db)).map_err(s)?;
             keys::save(&d, &r.keys)?;
-            let sess = session::unlock(&d, Unlock::Recovery(text(&args, "secret")?)).or_else(|_| session::unlock(&d, Unlock::Passphrase(text(&args, "secret")?)))?;
+            let _ = std::fs::remove_dir_all(&trial);
+            let sess = open(&d)?;
             *state.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(sess);
             return Ok(json!(true));
         }
@@ -321,7 +339,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         // ---------- overview
         "briefing" => {
             let cur = currency(&args);
-            lt_radar::run(v, Utc::now(), chrono::Timelike::hour(&Local::now())).map_err(s)?;
+            lt_radar::run(v, Utc::now(), today(), chrono::Timelike::hour(&Local::now())).map_err(s)?;
             to_json(lt_insights::briefing(v, t, cur, &rates(v)).map_err(s)?)
         }
         "net_worth" => to_json(lt_insights::net_worth(v, date(&args, "as_of", t), currency(&args), &rates(v)).map_err(s)?),
@@ -1029,8 +1047,8 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 let x = if mv.currency == base {
                     mv.minor
                 } else {
-                    match rs.iter().filter(|r| r.from == mv.currency && r.to == base).max_by_key(|r| r.as_of) {
-                        Some(r) => mv.convert(r, lt_core::Rounding::HalfEven).map_err(s)?.minor,
+                    match lt_core::find_rate(&rs, mv.currency, base, t) {
+                        Some(r) => mv.convert(&r, lt_core::Rounding::HalfEven).map_err(s)?.minor,
                         None => {
                             if !missing_fx.contains(&h.symbol) { missing_fx.push(h.symbol.clone()); }
                             continue;
@@ -1094,7 +1112,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             let mut guard = state.session.lock().unwrap_or_else(|e| e.into_inner());
             let sess = guard.as_mut().ok_or("locked")?;
             let n = record_quotes(sess, &syms, &quotes);
-            lt_radar::run(&mut sess.vault, Utc::now(), chrono::Timelike::hour(&Local::now())).map_err(s)?;
+            lt_radar::run(&mut sess.vault, Utc::now(), today(), chrono::Timelike::hour(&Local::now())).map_err(s)?;
             Ok(json!({ "updated": n, "problems": problems }))
         }
         "market_status" => {

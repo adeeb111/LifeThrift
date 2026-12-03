@@ -121,7 +121,12 @@ impl Money {
         }
         s.retain(|c| !matches!(c, ',' | '$' | ' ' | '\u{a0}' | '₹' | '৳' | '£' | '€' | '¥'));
         for sym in ["RS.", "RS", "TK.", "TK", "INR", "BDT", "GBP", "EUR", "USD", "CAD"] {
-            if s.to_uppercase().starts_with(sym) {
+            // Compared on the original string: upper-casing can change byte lengths ("ſ" -> "S").
+            if s.get(..sym.len()).is_some_and(|p| p.eq_ignore_ascii_case(sym)) {
+                // "USD 12.00" read as CAD would be a wrong amount, not a parse.
+                if sym.len() == 3 && sym != currency.code() {
+                    return Err(CoreError::Invalid(format!("'{text}' is in {sym}, not {}", currency.code())));
+                }
                 s = s[sym.len()..].to_string();
             }
         }
@@ -258,6 +263,33 @@ pub struct FxRate {
     pub source: String,
 }
 
+/// The newest usable rate from `from` to `to` on or before `on`: a stored rate, its
+/// inverse, or a cross through CAD (Bank of Canada rates are all X→CAD), so a
+/// non-CAD main currency still converts.
+pub fn find_rate(rates: &[FxRate], from: Currency, to: Currency, on: chrono::NaiveDate) -> Option<FxRate> {
+    let one = |a: Currency, b: Currency| -> Option<(Decimal, chrono::NaiveDate)> {
+        if a == b {
+            return Some((Decimal::ONE, on));
+        }
+        let direct = rates.iter().filter(|r| r.from == a && r.to == b && r.as_of <= on).max_by_key(|r| r.as_of).map(|r| (r.rate, r.as_of));
+        let inverse = rates
+            .iter()
+            .filter(|r| r.from == b && r.to == a && r.as_of <= on && !r.rate.is_zero())
+            .max_by_key(|r| r.as_of)
+            .map(|r| (Decimal::ONE / r.rate, r.as_of));
+        match (direct, inverse) {
+            (Some(d), Some(i)) => Some(if i.1 > d.1 { i } else { d }),
+            (d, i) => d.or(i),
+        }
+    };
+    let (rate, as_of) = one(from, to).or_else(|| {
+        let (a, da) = one(from, Currency::CAD)?;
+        let (b, db) = one(Currency::CAD, to)?;
+        Some((a * b, da.min(db)))
+    })?;
+    Some(FxRate { from, to, rate, as_of, source: "derived".into() })
+}
+
 /// Sum a list in one currency; empty list returns zero in `currency`.
 pub fn sum(items: impl IntoIterator<Item = Money>, currency: Currency) -> Result<Money> {
     items
@@ -276,5 +308,11 @@ mod currency_serde {
         assert_eq!(old, m);
         assert!(serde_json::from_str::<Currency>(r#""ca""#).is_err());
     }
+    #[test]
+    fn parse_odd_prefixes() {
+        assert!(Money::parse("rſ12", Currency::CAD).is_err()); // no panic
+        assert!(Money::parse("USD 12.00", Currency::CAD).is_err());
+        assert_eq!(Money::parse("CAD 12.00", Currency::CAD).unwrap().minor, 1200);
+        assert_eq!(Money::parse("usd12", Currency::USD).unwrap().minor, 1200);
+    }
 }
-

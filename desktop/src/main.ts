@@ -165,7 +165,13 @@ async function showLock() {
 
 function recoverDialog() {
   const sec = h("input", { placeholder: "XXXX-XXXX-…" });
-  modal("Unlock with recovery secret", field("Recovery secret", sec), [{ label: "Unlock", primary: true, run: async () => { await call("unlock", { recovery: sec.value }); shell(); } }]);
+  modal("Unlock with recovery secret", field("Recovery secret", sec), [{ label: "Unlock", primary: true, run: async () => {
+    await call("unlock", { recovery: sec.value });
+    await shell();
+    // The passphrase was forgotten: set a new one now, so the secret isn't needed every start.
+    const { changePass } = await import("./pages/vault");
+    await changePass();
+  } }]);
 }
 
 async function restoreDialog() {
@@ -181,8 +187,10 @@ startIntake(() => !app.classList.contains("locked") && !!mainEl);
 listen("alerts", () => refreshNav().catch(() => {}));
 listen("quotes", () => {
   // Fresh prices redraw the page, but never while you're typing in it.
+  // Nor under an open dialog, nor while a section is opened up (its edits would be lost).
   const typing = mainEl?.contains(document.activeElement) && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement!.tagName);
-  if ((current === "invest" || current === "overview") && !typing) go(current);
+  const busy = !!document.querySelector(".modal-back") || !!mainEl?.querySelector("details[open]");
+  if ((current === "invest" || current === "overview") && !typing && !busy) go(current);
 });
 // Any action that fails without its own message still tells you.
 window.addEventListener("unhandledrejection", (e) => { const m = String((e as PromiseRejectionEvent).reason ?? ""); if (m && !m.includes("locked")) toast(m, true); });

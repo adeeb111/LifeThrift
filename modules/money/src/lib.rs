@@ -124,6 +124,20 @@ fn insert_txn(tx: &Transaction, id: &str, account_id: &str, t: &NewTxn, source_k
     if dup {
         return Ok(false);
     }
+    // The same month from two kinds of file (OFX "fitid:…", then a CSV or PDF "row:…"):
+    // refs never match across kinds, so count instead. A line is already in if another kind
+    // of file brought more lines with this fingerprint than this kind has so far.
+    if let Some(r) = &t.source_ref {
+        let scheme = |x: &str| x.split(':').next().unwrap_or("").to_string();
+        let mine = scheme(r);
+        let mut st = tx.prepare("SELECT source_ref FROM txn WHERE fingerprint=?1 AND source_ref IS NOT NULL")?;
+        let refs: Vec<String> = st.query_map(params![fp], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        let same = refs.iter().filter(|x| scheme(x) == mine).count();
+        let other = refs.len() - same;
+        if other > same {
+            return Ok(false);
+        }
+    }
     tx.execute(
         "INSERT INTO txn(id,account_id,posted_on,amount_minor,currency,counterparty,memo,source_kind,source_ref,fingerprint,created_at,category_id)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(id) DO NOTHING",

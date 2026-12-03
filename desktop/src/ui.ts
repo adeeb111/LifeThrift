@@ -19,6 +19,15 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     else e.setAttribute(k, v === true ? "" : String(v));
   }
   for (const c of kids) if (c !== null && c !== undefined && c !== false) e.append(c);
+  // Clickable rows ("click" class) work from the keyboard too: Tab reaches them, Enter or Space opens them.
+  if (typeof attrs.onclick === "function" && /(^|\s)click(\s|$)/.test(attrs.class ?? "") && !["BUTTON", "A", "INPUT", "SELECT", "TEXTAREA"].includes(e.tagName)) {
+    if (!e.hasAttribute("tabindex")) e.setAttribute("tabindex", "0");
+    if (!e.hasAttribute("role")) e.setAttribute("role", "button");
+    e.addEventListener("keydown", (ev) => {
+      const k = (ev as KeyboardEvent).key;
+      if ((k === "Enter" || k === " ") && ev.target === e) { ev.preventDefault(); e.click(); }
+    });
+  }
   return e;
 }
 
@@ -46,7 +55,9 @@ function fmt(cur: string, digits: number) {
   const k = cur + digits;
   return (fmtCache[k] ??= new Intl.NumberFormat("en-CA", { style: "currency", currency: cur, minimumFractionDigits: digits, maximumFractionDigits: digits }));
 }
-const EXP: Record<string, number> = { JPY: 0, KRW: 0, VND: 0, KWD: 3, BHD: 3, OMR: 3, JOD: 3 };
+// Minor-unit digits: the same list as core/src/money.rs.
+const EXP: Record<string, number> = { JPY: 0, KRW: 0, VND: 0, CLP: 0, ISK: 0, XOF: 0, XAF: 0, BHD: 3, KWD: 3, OMR: 3, JOD: 3, TND: 3, IQD: 3, LYD: 3 };
+export const EXP_OF = (cur: string) => EXP[cur] ?? 2;
 
 /** Display only. All math happens in Rust. */
 export function money(m: Money | null | undefined, opts: { sign?: boolean; whole?: boolean } = {}): string {
@@ -62,9 +73,12 @@ export function amt(m: Money | null | undefined, sign = true): HTMLElement {
   return h("span", { class: `amt ${cls}` }, money(m, { sign }));
 }
 
-/** Parse what a person types ("1,234.50") into minor units, or null. */
+/** Parse what a person types ("1,234.50") into minor units, or null.
+ *  Commas count only as thousands separators ("12,50" is refused, not read as 1250). */
 export function toMinor(text: string, currency = "CAD"): number | null {
-  const t = text.replace(/[\s,$]/g, "");
+  const raw = text.replace(/[\s$]/g, "");
+  if (raw.includes(",") && !/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(raw)) return null;
+  const t = raw.replace(/,/g, "");
   if (!/^-?\d+(\.\d+)?$/.test(t)) return null;
   const e = EXP[currency] ?? 2;
   const [w, f = ""] = t.replace("-", "").split(".");
@@ -129,9 +143,23 @@ export function toast(text: string, err = false, action?: { label: string; icon?
 
 export function modal(title: string, body: Node, actions: { label: string; primary?: boolean; run: () => Promise<boolean | void> | boolean | void }[], opts: { sticky?: boolean; closeLabel?: string } = {}): Promise<void> {
   return new Promise((done) => {
-    const close = () => { back.remove(); document.removeEventListener("keydown", esc); done(); };
-    // Sticky dialogs (the one-time recovery secret) close only through their own button.
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape" && !opts.sticky) close(); };
+    const opener = document.activeElement as HTMLElement | null;
+    const close = () => { back.remove(); document.removeEventListener("keydown", esc); opener?.focus?.(); done(); };
+    // Only the top dialog answers keys. Escape closes it (sticky ones, like the one-time
+    // recovery secret, close only through their own button); Tab stays inside it.
+    const esc = (e: KeyboardEvent) => {
+      const all = document.querySelectorAll(".modal-back");
+      if (all[all.length - 1] !== back) return;
+      if (e.key === "Escape" && !opts.sticky) { e.stopPropagation(); close(); }
+      if (e.key === "Tab") {
+        const f = [...back.querySelectorAll<HTMLElement>("button,input,select,textarea,[tabindex]:not([tabindex='-1'])")].filter((x) => !(x as HTMLButtonElement).disabled && x.offsetParent !== null);
+        if (!f.length) return;
+        const first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        else if (!back.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+      }
+    };
     document.addEventListener("keydown", esc);
     const buttons = actions.map((a) =>
       h("button", {

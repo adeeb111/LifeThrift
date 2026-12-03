@@ -2,7 +2,6 @@
 //! Like bank CSV, columns are detected from the header and the user can fix them.
 
 use chrono::NaiveDate;
-use lt_core::new_id;
 use lt_invest::{Trade, TradeAction};
 use lt_core::{Currency, Money};
 use serde::Serialize;
@@ -60,6 +59,9 @@ pub fn parse(bytes: &[u8], account_id: &str, resolve: &mut dyn FnMut(&str, Curre
 
     let mut rows = vec![];
     let mut skipped = vec![];
+    // Same trade imported again (the same file, or a newer export that overlaps) gets the same id,
+    // so it's skipped instead of doubling holdings. Identical rows in one file are told apart by count.
+    let mut repeats: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (i, rec) in rdr.records().enumerate() {
         let n = i + 2;
         let rec = match rec {
@@ -102,10 +104,14 @@ pub fn parse(bytes: &[u8], account_id: &str, resolve: &mut dyn FnMut(&str, Curre
         let qty = if price.minor != 0 && get(c_price).is_empty() { "1".to_string() } else { qty };
         let fees = Money::parse(&get(c_fee), cur).map(|m| m.abs()).unwrap_or(Money::zero(cur));
         let security_id = resolve(&sym, cur);
+        let fp = format!("{account_id}|{date}|{sym}|{}|{qty}|{}|{}|{}", act.as_str(), price.minor, price.currency.code(), fees.minor);
+        let k = repeats.entry(fp.clone()).or_insert(0);
+        *k += 1;
+        let id = format!("brk-{}", &crate::sha256_hex(format!("{fp}#{k}").as_bytes())[..32]);
         rows.push(TradeRow {
             symbol: sym,
             trade: Trade {
-                id: new_id(),
+                id,
                 account_id: account_id.into(),
                 security_id,
                 traded_on: date,
@@ -121,6 +127,30 @@ pub fn parse(bytes: &[u8], account_id: &str, resolve: &mut dyn FnMut(&str, Curre
 }
 
 fn bank_date(s: &str) -> Option<NaiveDate> {
-    let s = s.get(0..10.min(s.len())).unwrap_or(s);
-    crate::bank_csv::DATE_FORMATS.iter().find_map(|f| NaiveDate::parse_from_str(s, f).ok())
+    let s = s.trim();
+    // "2026-11-02 09:30:00" / "2026-11-02T09:30": drop the time. Other forms are read whole
+    // ("02-Nov-2026", "Nov 02, 2026" would lose their year if cut at 10 characters).
+    let iso_time = s.len() > 10 && s.as_bytes().get(4) == Some(&b'-') && s.is_char_boundary(10);
+    let s = if iso_time { &s[..10] } else { s };
+    crate::bank_csv::DATE_FORMATS.iter().find_map(|f| crate::bank_csv::parse_date(s, f))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Made-up symbols and amounts only.
+    const CSV: &[u8] = b"Date,Action,Symbol,Quantity,Price,Currency\n02-Nov-2026,Buy,SAMPLE,10,12.50,CAD\n\"Nov 03, 2026\",Buy,SAMPLE,10,12.50,CAD\n2026-11-04 09:30:00,Buy,SAMPLE,10,12.50,CAD\n2026-11-04 09:30:00,Buy,SAMPLE,10,12.50,CAD\n";
+
+    #[test]
+    fn dates_keep_their_year_and_reimports_get_the_same_ids() {
+        let mut r = |s: &str, _c: Currency| format!("sec-{s}");
+        let a = parse(CSV, "acct", &mut r).unwrap();
+        let days: Vec<String> = a.rows.iter().map(|t| t.trade.traded_on.to_string()).collect();
+        assert_eq!(days, ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-04"]);
+        let b = parse(CSV, "acct", &mut r).unwrap();
+        let ids = |p: &BrokerPreview| p.rows.iter().map(|t| t.trade.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&a), ids(&b), "same file, same ids: a re-import is skipped");
+        assert_ne!(a.rows[2].trade.id, a.rows[3].trade.id, "two real identical trades stay two");
+    }
 }

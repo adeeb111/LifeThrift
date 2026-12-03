@@ -39,7 +39,7 @@ pub struct Preview {
     pub skipped: Vec<(usize, String)>,
 }
 
-pub const DATE_FORMATS: &[&str] = &["%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y%m%d", "%Y/%m/%d", "%d-%b-%Y", "%b %d, %Y", "%m/%d/%y"];
+pub const DATE_FORMATS: &[&str] = &["%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%Y%m%d", "%Y/%m/%d", "%d-%b-%Y", "%b %d, %Y", "%m/%d/%y", "%d/%m/%y"];
 
 /// Named presets. Each is a guess until verified with a real file (see docs/bank-formats.md).
 pub fn preset(name: &str) -> Option<Mapping> {
@@ -80,8 +80,14 @@ fn read_all(bytes: &[u8]) -> Result<Vec<Vec<String>>> {
     Ok(out)
 }
 
+/// A date in `fmt`, only if its year is plausible: chrono's %Y also takes "26",
+/// which would put "01/15/26" in the year 26 instead of trying %y.
+pub fn parse_date(s: &str, fmt: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(s.trim(), fmt).ok().filter(|d| (1900..=2200).contains(&chrono::Datelike::year(d)))
+}
+
 fn is_date(s: &str) -> Option<&'static str> {
-    DATE_FORMATS.iter().copied().find(|f| NaiveDate::parse_from_str(s, f).is_ok())
+    DATE_FORMATS.iter().copied().find(|f| parse_date(s, f).is_some())
 }
 
 fn is_amount(s: &str) -> bool {
@@ -115,7 +121,7 @@ pub fn detect(bytes: &[u8]) -> Result<Mapping> {
         .to_string();
     // Day/month ambiguity: if any row only parses as %d/%m, prefer it.
     let date_format = if date_format == "%m/%d/%Y"
-        && sample.iter().filter_map(|r| r.get(date_col)).any(|v| NaiveDate::parse_from_str(v, "%m/%d/%Y").is_err())
+        && sample.iter().filter_map(|r| r.get(date_col)).any(|v| parse_date(v, "%m/%d/%Y").is_none())
     {
         "%d/%m/%Y".into()
     } else {
@@ -179,9 +185,9 @@ pub fn parse(bytes: &[u8], mapping: &Mapping, currency: Currency, source_name: &
     for (i, r) in rows.iter().enumerate().skip(mapping.has_header as usize) {
         let n = i + 1;
         let get = |c: usize| r.get(c).map(String::as_str).unwrap_or("");
-        let date = match NaiveDate::parse_from_str(get(mapping.date_col), &mapping.date_format) {
-            Ok(d) => d,
-            Err(_) => {
+        let date = match parse_date(get(mapping.date_col), &mapping.date_format) {
+            Some(d) => d,
+            None => {
                 skipped.push((n, format!("date '{}' not {}", get(mapping.date_col), mapping.date_format)));
                 continue;
             }
@@ -237,4 +243,19 @@ pub fn parse(bytes: &[u8], mapping: &Mapping, currency: Currency, source_name: &
         *n += 1;
     }
     Ok(Preview { mapping: mapping.clone(), detected_as: source_name.into(), rows: out, skipped })
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    // Made-up shops and amounts only.
+    #[test]
+    fn two_digit_years_are_this_century() {
+        let csv = b"01/15/26,SAMPLE CAFE,-5.75\n01/16/26,FRESH MARKET,-64.12\n";
+        let m = detect(csv).unwrap();
+        let p = parse(csv, &m, Currency::CAD, "t.csv").unwrap();
+        assert_eq!(p.rows[0].posted_on.to_string(), "2026-01-15");
+        assert_eq!(p.rows.len(), 2);
+    }
 }

@@ -4,9 +4,12 @@ import { lifePath, ring } from "../charts";
 import { go } from "../main";
 import { bar, card, field, h, icon, modal, money, toast, toMinor } from "../ui";
 
-const $ = (v: number) => money({ minor: v, currency: "CAD" }, { whole: true });
+// Main currency, set when the page loads (retirement sums are in it).
+let CUR = "CAD";
+const $ = (v: number) => money({ minor: v, currency: CUR }, { whole: true });
 
 export default async function plan(root: HTMLElement) {
+  CUR = (await call("settings_get").catch(() => null))?.currency ?? "CAD";
   const items: any[] = await call("assumptions");
   const g = (k: string) => items.find((i) => i.key === k)?.value;
   root.append(h("header", { class: "page" }, h("h1", {}, "Plan")),
@@ -40,7 +43,7 @@ async function retirement(_items: any[], _redo: () => void): Promise<HTMLElement
   const out = h("div", {});
   const chips = h("div", { class: "chips" });
   const saving = h("input", { type: "range", min: "0", max: String(Math.max(300000, i0.monthly_saving * 3)), step: "5000", value: String(i0.monthly_saving), "aria-label": "Monthly saving" }) as HTMLInputElement;
-  const age = h("input", { type: "range", min: String(Math.max(i0.age + 1, 50)), max: "75", step: "1", value: String(i0.retire_age), "aria-label": "Retirement age" }) as HTMLInputElement;
+  const age = h("input", { type: "range", min: String(Math.min(i0.retire_age, Math.max(i0.age + 1, 50))), max: String(Math.max(75, i0.retire_age, i0.age + 1)), step: "1", value: String(i0.retire_age), "aria-label": "Retirement age" }) as HTMLInputElement;
   const ageLabel = h("span", {}, `Retire at ${i0.retire_age}`);
 
   const draw = (x: any) => {
@@ -62,12 +65,14 @@ async function retirement(_items: any[], _redo: () => void): Promise<HTMLElement
       h("div", { class: "row small muted" }, "CPP + OAS cover", bar(pl.pensions_cover_pct), `${pl.pensions_cover_pct}% of retirement spending`));
   };
 
-  let t = 0;
+  let t = 0, seq = 0;
   const run = () => {
     clearTimeout(t);
     ageLabel.textContent = `Retire at ${age.value}`;
     t = window.setTimeout(async () => {
-      draw(await call("retirement", { monthly: Number(saving.value), retire_age: Number(age.value), events }));
+      const mine = ++seq;
+      const x = await call("retirement", { monthly: Number(saving.value), retire_age: Number(age.value), events });
+      if (mine === seq) draw(x); // an older answer arriving late doesn't overwrite a newer one
     }, 150);
   };
   const drawChips = () => {

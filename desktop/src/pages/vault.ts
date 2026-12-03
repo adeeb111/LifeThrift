@@ -42,7 +42,7 @@ async function safety(body: HTMLElement) {
   ));
 }
 
-async function changePass() {
+export async function changePass() {
   const a = h("input", { type: "password", autocomplete: "new-password" });
   const b = h("input", { type: "password", autocomplete: "new-password" });
   await modal("New passphrase", h("div", { class: "grid g2" }, field("New", a), field("Again", b)), [{ label: "Change", primary: true, run: async () => {

@@ -12,7 +12,7 @@ export default async function home(root: HTMLElement) {
   const d = await call("remittance", { year });
   const redo = () => { root.replaceChildren(); home(root); };
   const $ = (m: any) => money(m, { whole: true });
-  const yearSel = h("select", { "aria-label": "Year" }, ...(d.years.length ? d.years : [[year, 0]]).map(([y]: [number, number]) => h("option", { value: String(y), selected: y === year }, String(y)))) as HTMLSelectElement;
+  const yearSel = h("select", { "aria-label": "Year" }, ...(d.years.some(([y]: [number, number]) => y === year) ? d.years : [...d.years, [year, 0]]).sort((a: any, b: any) => b[0] - a[0]).map(([y]: [number, number]) => h("option", { value: String(y), selected: y === year }, String(y)))) as HTMLSelectElement;
   yearSel.addEventListener("change", () => { year = Number(yearSel.value); redo(); });
   root.append(h("header", { class: "page" }, h("h1", {}, "Money sent home"), h("div", { class: "spacer" }), yearSel));
   if (!d.count) {

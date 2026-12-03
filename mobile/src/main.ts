@@ -59,13 +59,15 @@ export function go(k: string) {
 
 /** A screen pushed on top (iOS/Android style), with a back arrow. The phone's back gesture closes it too. */
 export function push(body: HTMLElement, title: string) {
-  const close = () => { page.remove(); opener?.focus(); };
+  // The screen underneath can't be reached while this one is open.
+  const close = () => { page.remove(); app.inert = false; opener?.focus(); };
   const opener = document.activeElement as HTMLElement | null;
   const back = h("button", { class: "back", "aria-label": "Back", onclick: () => history.back() }, icon("chevron-left", 24), "Back");
   const page = h("div", { class: "page pushed", role: "dialog", "aria-label": title },
     h("header", { class: "bar-top" }, back, h("span", { class: "title-sm" }, title)),
     h("main", {}, body));
   document.body.append(page);
+  app.inert = true;
   history.pushState({ pushed: true }, "");
   const pop = () => { window.removeEventListener("popstate", pop); close(); };
   window.addEventListener("popstate", pop);

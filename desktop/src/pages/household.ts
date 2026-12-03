@@ -35,9 +35,11 @@ async function addDate(done: () => void) {
   await modal("Date to remember", h("div", { class: "grid g2" }, field("What", title), field("Kind", kind), field("Due", due), field("Repeats", rep), field("Amount", value)),
     [{ label: "Save", primary: true, run: async () => {
       if (!title.value.trim()) { toast("Name it", true); return false; }
-      const m = value.value ? toMinor(value.value) : null;
+      const cur = (await call("settings_get")).currency ?? "CAD";
+      const m = value.value ? toMinor(value.value, cur) : null;
+      if (value.value && m === null) { toast("Amount: type a number like 42.50", true); return false; }
       await exec("household", { cmd: "add_obligation", obligation: { id: crypto.randomUUID(), title: title.value.trim(), kind: kind.value, due_on: due.value, recurrence: rep.value || null,
-        amount: m !== null ? { minor: Math.abs(m), currency: "CAD" } : null, linked_asset: null, document_id: null, source_clause: null } });
+        amount: m !== null ? { minor: Math.abs(m), currency: cur } : null, linked_asset: null, document_id: null, source_clause: null } });
       done();
     } }]);
 }
@@ -75,7 +77,7 @@ async function addAsset(done: () => void) {
     [{ label: "Save", primary: true, run: async () => {
       if (!name.value.trim()) { toast("Name it", true); return false; }
       const details = { since: since.value, category_ids: picks.filter((p) => p.box.checked).map((p) => p.c.id) };
-      await exec("household", { cmd: "add_asset", id: crypto.randomUUID(), name: name.value.trim(), kind: kind.value, currency: "CAD", details_json: JSON.stringify(details) });
+      await exec("household", { cmd: "add_asset", id: crypto.randomUUID(), name: name.value.trim(), kind: kind.value, currency: (await call("settings_get")).currency ?? "CAD", details_json: JSON.stringify(details) });
       done();
     } }]);
 }
