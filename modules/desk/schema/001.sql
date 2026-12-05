@@ -31,6 +31,7 @@ CREATE TABLE task (
   note_id TEXT REFERENCES note(id),
   created_at TEXT NOT NULL,
   done_at TEXT,
+  updated_at TEXT NOT NULL DEFAULT '',
   deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX task_status ON task(status, position);

@@ -8,17 +8,28 @@ const H: f64 = 792.0;
 const LEFT: f64 = 56.0;
 const RIGHT: f64 = W - 56.0;
 
+/// WinAnsi code for characters outside Latin-1 that it does have (€, curly quotes, dashes, •…).
+fn winansi(c: char) -> Option<u8> {
+    Some(match c {
+        '€' => 0x80, '‚' => 0x82, 'ƒ' => 0x83, '„' => 0x84, '…' => 0x85, '†' => 0x86, '‡' => 0x87, 'ˆ' => 0x88, '‰' => 0x89,
+        'Š' => 0x8A, '‹' => 0x8B, 'Œ' => 0x8C, 'Ž' => 0x8E, '‘' => 0x91, '’' => 0x92, '“' => 0x93, '”' => 0x94, '•' => 0x95,
+        '–' => 0x96, '—' => 0x97, '˜' => 0x98, '™' => 0x99, 'š' => 0x9A, '›' => 0x9B, 'œ' => 0x9C, 'ž' => 0x9E, 'Ÿ' => 0x9F,
+        _ => return None,
+    })
+}
+
+/// Text for a PDF string. Every char returned is below 256 and is written as one WinAnsi byte;
+/// anything WinAnsi lacks prints as '?'.
 fn esc(s: &str) -> String {
-    // WinAnsi covers Latin-1; anything else prints as '?'.
     s.chars()
         .map(|c| match c {
             '(' => "\\(".to_string(),
             ')' => "\\)".to_string(),
             '\\' => "\\\\".to_string(),
-            '\u{2013}' | '\u{2014}' => "-".to_string(),
             c if (c as u32) < 32 => " ".to_string(),
+            c if (0x80..0xA0).contains(&(c as u32)) => "?".to_string(),
             c if (c as u32) < 256 => c.to_string(),
-            _ => "?".to_string(),
+            c => winansi(c).map(|b| char::from(b).to_string()).unwrap_or_else(|| "?".to_string()),
         })
         .collect()
 }
@@ -67,14 +78,19 @@ fn wrap(s: &str, max: usize) -> Vec<String> {
     let mut out = vec![];
     for para in s.lines() {
         let mut line = String::new();
-        for word in para.split_whitespace() {
+        // A word longer than the column is broken into pieces.
+        let words: Vec<String> = para
+            .split_whitespace()
+            .flat_map(|w| w.chars().collect::<Vec<_>>().chunks(max.max(1)).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>())
+            .collect();
+        for word in &words {
             if !line.is_empty() && line.len() + 1 + word.len() > max {
                 out.push(std::mem::take(&mut line));
             }
             if !line.is_empty() {
                 line.push(' ');
             }
-            line.push_str(word);
+            line.push_str(word.as_str());
         }
         out.push(line);
     }
@@ -107,7 +123,7 @@ pub fn render(d: &Value) -> Vec<u8> {
             l.push(e.to_string());
         }
         if let Some(t) = v["tax_id"].as_str().filter(|t| !t.is_empty()) {
-            l.push(format!("Tax no. {t}"));
+            l.push(format!("GST/HST Reg. No. {t}"));
         }
         l
     };
@@ -169,17 +185,37 @@ pub fn render(d: &Value) -> Vec<u8> {
     }
     // Totals and notes need room; start a new page rather than run off the bottom.
     let notes = d["notes"].as_str().map(|n| wrap(n, 90)).unwrap_or_default();
-    if pages.last().unwrap().y - 90.0 - 12.0 * (notes.len() as f64) < 56.0 {
+    if pages.last().unwrap().y - 140.0 < 56.0 {
         pages.push(Page { ops: String::new(), y: H - 64.0 });
     }
     let p = pages.last_mut().unwrap();
     p.rule(p.y + 6.0);
     p.y -= 8.0;
-    for (k, key, bold) in [("Subtotal", "subtotal", false), ("Tax", "tax", false), ("Total", "total", true)] {
-        p.text(380.0, p.y, 10.0, bold, k);
-        p.right(RIGHT, p.y, 10.0, bold, &money(d[key].as_i64().unwrap_or(0), &cur));
+    p.text(380.0, p.y, 10.0, false, "Subtotal");
+    p.right(RIGHT, p.y, 10.0, false, &money(d["subtotal"].as_i64().unwrap_or(0), &cur));
+    p.y -= 14.0;
+    // Tax shown per rate, named the way a Canadian invoice names it.
+    let mut by_rate: std::collections::BTreeMap<i64, i64> = Default::default();
+    for l in d["lines"].as_array().into_iter().flatten() {
+        let bp = l["tax_bp"].as_i64().unwrap_or(0);
+        if bp > 0 {
+            *by_rate.entry(bp).or_default() += l["tax"].as_i64().unwrap_or(0);
+        }
+    }
+    for (bp, t) in by_rate {
+        let pct = if bp % 100 == 0 { format!("{}%", bp / 100) } else { format!("{:.3}%", bp as f64 / 100.0).trim_end_matches('0').to_string() };
+        let name = match bp {
+            1300 | 1400 | 1500 => "HST",
+            500 => "GST",
+            _ => "Tax",
+        };
+        p.text(380.0, p.y, 10.0, false, &format!("{name} {pct}"));
+        p.right(RIGHT, p.y, 10.0, false, &money(t, &cur));
         p.y -= 14.0;
     }
+    p.text(380.0, p.y, 10.0, true, "Total");
+    p.right(RIGHT, p.y, 10.0, true, &money(d["total"].as_i64().unwrap_or(0), &cur));
+    p.y -= 14.0;
     let paid: i64 = d["payments"].as_array().into_iter().flatten().map(|x| x["amount"].as_i64().unwrap_or(0)).sum();
     let credited = d["credited"].as_i64().unwrap_or(0);
     if credited > 0 {
@@ -198,8 +234,13 @@ pub fn render(d: &Value) -> Vec<u8> {
         p.y -= 14.0;
     }
     if !notes.iter().all(|n| n.trim().is_empty()) {
-        p.y -= 12.0;
+        pages.last_mut().unwrap().y -= 12.0;
         for s in notes {
+            // Long notes carry on to a new page.
+            if pages.last().unwrap().y < 56.0 {
+                pages.push(Page { ops: String::new(), y: H - 64.0 });
+            }
+            let p = pages.last_mut().unwrap();
             p.text(LEFT, p.y, 9.0, false, &s);
             p.y -= 12.0;
         }

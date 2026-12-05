@@ -16,7 +16,8 @@
 //! - Ontario 2025 brackets 52,886 / 105,775 / 150,000 / 220,000 and surtax 5,710 / 7,307:
 //!   CRA Form ON428 (2025), as tabulated by KPMG and Raymond Chabot Grant Thornton.
 //! - 2026 figures: CRA indexation table above; Ontario 2026 budget tables.
-//! Not tax advice. The 2025 federal "top-up" credit is not modelled.
+//! Not tax advice. Left out: foreign tax credit, spouse/age/tuition/disability/pension
+//! amounts and carry-forwards.
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,10 @@ pub struct ReturnInput {
     pub donations: i64,
     pub medical: i64,
     pub first_home: bool,
+    /// Spouse's net income (LIFT phases out on family income too).
+    pub spouse_net_income: i64,
+    /// Children 18 or under (Ontario tax reduction, $544 each in 2025).
+    pub children: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +102,7 @@ struct On {
     medical_floor: i64,
     surtax: [(i64, i64); 2],
     reduction_basic: i64,
+    reduction_child: i64,
     lift_max: i64,
     lift_threshold: i64,
 }
@@ -106,6 +112,11 @@ const D: i64 = 100; // dollars -> cents
 /// Tax years with published numbers. Anything else is refused.
 pub const SUPPORTED_YEARS: [i32; 2] = [2025, 2026];
 pub const TABLES_YEAR: i32 = 2026;
+
+/// Federal medical expense threshold cap for the year, in cents.
+pub fn medical_floor(year: i32) -> i64 {
+    fed(year).medical_floor
+}
 
 pub fn year_supported(year: i32) -> bool {
     SUPPORTED_YEARS.contains(&year)
@@ -141,6 +152,7 @@ fn on(year: i32) -> On {
             medical_floor: 2_885 * D,
             surtax: [(5_710 * D, 2000), (7_307 * D, 3600)],
             reduction_basic: 294 * D,
+            reduction_child: 544 * D,
             lift_max: 875 * D,
             lift_threshold: 32_500 * D,
         },
@@ -150,6 +162,7 @@ fn on(year: i32) -> On {
             medical_floor: 2_940 * D,
             surtax: [(5_818 * D, 2000), (7_446 * D, 3600)],
             reduction_basic: 300 * D,
+            reduction_child: 554 * D,
             lift_max: 875 * D,
             lift_threshold: 32_500 * D,
         },
@@ -283,7 +296,15 @@ fn run(i: &ReturnInput) -> ReturnResult {
     let top_part = don_high.min((taxable - hi).max(0));
     let don_credit = pct(don_low, f.credit_bp) + pct(top_part, 3300) + pct(don_high - top_part, 2900);
     let fed_dtc = pct(el_gross, 1502) + pct(ot_gross, 903);
-    let fed_tax = (bracket_tax(taxable, &f.brackets) - nr - don_credit - fed_dtc).max(0);
+    // Top-Up Tax Credit (2025-2030): credit amounts above the first bracket's top still get 15%.
+    let topup = if (2025..=2030).contains(&i.year) {
+        let base = bpa + cpp_base + i.ei + emp + medical + hb;
+        pct((base - f.brackets[0].0).max(0), 1500 - f.credit_bp)
+    } else {
+        0
+    };
+    line("Top-up tax credit", -topup);
+    let fed_tax = (bracket_tax(taxable, &f.brackets) - nr - topup - don_credit - fed_dtc).max(0);
 
     // Ontario
     let (mut prov, mut hp) = (0, 0);
@@ -293,11 +314,14 @@ fn run(i: &ReturnInput) -> ReturnResult {
         let don_on = pct(don_low, 505) + pct(don_high, 1116);
         let basic = (bracket_tax(taxable, &o.brackets) - nr_on - don_on).max(0);
         let surtax = pct((basic - o.surtax[0].0).max(0), o.surtax[0].1) + pct((basic - o.surtax[1].0).max(0), o.surtax[1].1);
-        let dtc_on = pct(el_gross, 1000) + pct(ot_gross, 299);
+        // 2.9863% on non-eligible: in millionths for the extra digits.
+        let dtc_on = pct(el_gross, 1000) + ((ot_gross as i128 * 29_863 + 500_000) / 1_000_000) as i64;
         let mut t = (basic + surtax - dtc_on).max(0);
-        let reduction = (2 * o.reduction_basic - t).max(0).min(t);
+        let reduction = (2 * (o.reduction_basic + o.reduction_child * i.children as i64) - t).max(0).min(t);
         t -= reduction;
-        let lift = (pct(i.employment, 505).min(o.lift_max) - pct((net - o.lift_threshold).max(0), 500)).max(0).min(t);
+        // LIFT shrinks by 5% of whichever is larger: your net income over $32,500, or family net income over $65,000.
+        let over = (net - o.lift_threshold).max(net + i.spouse_net_income - 2 * o.lift_threshold).max(0);
+        let lift = (pct(i.employment, 505).min(o.lift_max) - pct(over, 500)).max(0).min(t);
         t -= lift;
         prov = t;
         hp = health_premium(taxable);
@@ -385,5 +409,32 @@ mod tests {
         with.rrsp = 1_000 * D;
         let saved = estimate(&base).total_tax - estimate(&with).total_tax;
         assert!((290 * D..=320 * D).contains(&saved), "{saved}");
+    }
+}
+
+#[cfg(test)]
+mod review_fixes {
+    use super::*;
+
+    #[test]
+    fn lift_phases_out_on_family_income_and_children_raise_the_reduction() {
+        let me = ReturnInput { year: 2026, province: "ON".into(), employment: 30_000 * D, ..Default::default() };
+        let alone = estimate(&me);
+        let with_spouse = estimate(&ReturnInput { spouse_net_income: 60_000 * D, ..me.clone() });
+        // Family $90k is $25k over $65k: 5% = $1,250, more than the $875 LIFT.
+        assert!(with_spouse.provincial_tax > alone.provincial_tax);
+        let kids = estimate(&ReturnInput { year: 2026, province: "ON".into(), employment: 22_000 * D, children: 2, ..Default::default() });
+        let none = estimate(&ReturnInput { year: 2026, province: "ON".into(), employment: 22_000 * D, ..Default::default() });
+        assert!(kids.provincial_tax <= none.provincial_tax);
+    }
+
+    #[test]
+    fn top_up_credit_only_when_credits_pass_the_first_bracket() {
+        let ordinary = estimate(&ReturnInput { year: 2026, province: "ON".into(), employment: 60_000 * D, ..Default::default() });
+        assert!(!ordinary.lines.iter().any(|l| l.label == "Top-up tax credit"));
+        let big_medical = estimate(&ReturnInput { year: 2026, province: "ON".into(), employment: 60_000 * D, medical: 50_000 * D, ..Default::default() });
+        let t = big_medical.lines.iter().find(|l| l.label == "Top-up tax credit").unwrap().amount;
+        // Credit base ≈ 16,452 + 1,501 + (50,000 − 1,800) ≈ 66,153, over 58,523 by ≈ 7,630; 1% ≈ $76.
+        assert!((-90 * D..=-60 * D).contains(&t), "{t}");
     }
 }

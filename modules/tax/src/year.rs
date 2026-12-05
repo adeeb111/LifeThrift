@@ -49,6 +49,11 @@ pub struct TaxYear {
     pub t1135: bool,
     pub slips: Vec<Slip>,
     pub notes: Vec<String>,
+    /// Found in your records but not in the estimate until you confirm them from a slip or
+    /// receipt (medical, donations, dividends: not everything there qualifies or is what it looks like).
+    pub unconfirmed: Vec<Filled>,
+    /// RRSP contributions above your deduction limit: not deducted this year, carried forward.
+    pub rrsp_carried: Money,
 }
 
 fn cad(m: i64) -> Money {
@@ -68,10 +73,11 @@ fn cat_total(v: &Vault, name: &str, from: &str, to: &str) -> i64 {
         .unwrap_or(0)
 }
 
+/// Deductible amounts only: transfers in (RRSP → FHSA and the like) use room but aren't deducted.
 fn flows_total(v: &Vault, plan: &str, from: NaiveDate, to: NaiveDate) -> i64 {
     v.conn()
         .query_row(
-            "SELECT COALESCE(SUM(amount_minor),0) FROM tax_flow WHERE plan=?1 AND kind IN ('contribution','transfer_in') AND flow_on BETWEEN ?2 AND ?3",
+            "SELECT COALESCE(SUM(amount_minor),0) FROM tax_flow WHERE plan=?1 AND kind='contribution' AND flow_on BETWEEN ?2 AND ?3",
             params![plan, from.to_string(), to.to_string()],
             |r| r.get(0),
         )
@@ -95,17 +101,30 @@ pub fn tax_year(v: &Vault, year: i32) -> Result<TaxYear> {
         minor
     };
 
+    let mut unconfirmed = vec![];
+    let mut maybe = |field: &str, minor: i64, from: &str| {
+        if minor != 0 {
+            unconfirmed.push(Filled { field: field.into(), amount: cad(minor), from: from.into() });
+        }
+    };
     let mut i = ReturnInput { year, province: setting(v, "province").unwrap_or_else(|| "ON".into()), ..Default::default() };
-    i.donations = put("donations", -cat_total(v, "Donations", &f, &t), "Donations category");
-    i.medical = put("medical", -cat_total(v, "Health", &f, &t), "Health category (check each one qualifies)");
+    // Spending categories hint at credits but aren't proof: shown, not counted, until confirmed.
+    maybe("donations", -cat_total(v, "Donations", &f, &t), "Donations category: count receipted gifts only");
+    maybe("medical", -cat_total(v, "Health", &f, &t), "Health category: only eligible, unreimbursed costs count");
     i.childcare = put("childcare", -cat_total(v, "Childcare", &f, &t), "Childcare category");
     i.interest = put("interest", cat_total(v, "Interest", &f, &t), "Interest category");
-    i.rrsp = put("rrsp", flows_total(v, "rrsp", rrsp_cutoff_after(year - 1), rrsp_deadline(year)), "RRSP contributions you confirmed");
-    i.fhsa = put("fhsa", flows_total(v, "fhsa", start, end), "FHSA contributions you confirmed");
-    i.first_home = v
+    // RRSP: deductible up to the limit on your notice (unused contributions from it count first).
+    let paid_in = flows_total(v, "rrsp", rrsp_cutoff_after(year - 1), rrsp_deadline(year));
+    let (limit, unused): (Option<i64>, i64) = v
         .conn()
-        .query_row("SELECT COUNT(*)>0 FROM tax_flow WHERE plan='fhsa' AND kind='qualifying_withdrawal' AND flow_on BETWEEN ?1 AND ?2", params![f, t], |r| r.get(0))
-        .unwrap_or(false);
+        .query_row("SELECT room_minor, unused_minor FROM tax_room WHERE plan='rrsp' AND year=?1", params![year], |r| Ok((Some(r.get(0)?), r.get(1)?)))
+        .unwrap_or((None, 0));
+    let rrsp_total = paid_in + unused;
+    let rrsp_ded = limit.map(|l| rrsp_total.min(l.max(0))).unwrap_or(rrsp_total);
+    let rrsp_carried = rrsp_total - rrsp_ded;
+    i.rrsp = put("rrsp", rrsp_ded, if limit.is_some() { "RRSP contributions you confirmed, up to your deduction limit" } else { "RRSP contributions you confirmed (add your limit from your notice to check)" });
+    i.fhsa = put("fhsa", flows_total(v, "fhsa", start, end), "FHSA contributions you confirmed (transfers from an RRSP aren't deductible)");
+    // The home buyers' amount needs a qualifying home bought this year: you say so, it isn't guessed.
 
     // Investments: taxable sales and dividends.
     let (mut sales, mut capital) = (vec![], Capital { sales: 0, gains: cad(0), losses: cad(0), denied: cad(0) });
@@ -129,16 +148,27 @@ pub fn tax_year(v: &Vault, year: i32) -> Result<TaxYear> {
             let amt = (q * px as f64 * if cur == "CAD" { 1.0 } else { fx }).round() as i64;
             if cur == "CAD" { cad_div += amt } else { foreign_div += amt }
         }
-        i.eligible_dividends = put("eligible_dividends", cad_div, "Canadian dividends in taxable accounts (assumed eligible)");
-        i.other_income += put("other_income", foreign_div, "Foreign dividends (foreign tax credit not included)");
-        if foreign_div > 0 {
-            notes.push("Foreign dividends are counted as income; the foreign tax credit for tax withheld abroad isn't in this estimate yet.".into());
-        }
-        for a in lt_invest::adjusted_cost_base(v, end)? {
-            let cur: String = v.conn().query_row("SELECT currency FROM security WHERE id=?1", [&a.security_id], |r| r.get(0)).unwrap_or_else(|_| "CAD".into());
-            if cur != "CAD" {
-                foreign_cost += a.acb_cad.minor;
+        // A payout isn't always a dividend (ETFs pay foreign income, interest, capital gains,
+        // return of capital): the T3/T5 boxes decide, so these wait for you to type them in.
+        maybe("eligible_dividends", cad_div, "Payouts in CAD (type the T3/T5 boxes: not all are eligible dividends)");
+        maybe("other_income", foreign_div, "Payouts in other currencies (type the T3/T5 boxes)");
+        // T1135: foreign property costing over $100,000 at any time in the year. Checked at each
+        // month end; "foreign" here is the trading currency, which is only a hint.
+        let mut peak = 0;
+        for m in 1..=12u32 {
+            let Some(me) = NaiveDate::from_ymd_opt(year, m, 1).and_then(|d| d.checked_add_months(chrono::Months::new(1))).map(|d| d - chrono::Duration::days(1)) else { continue };
+            let mut c = 0;
+            for a in lt_invest::adjusted_cost_base(v, me)? {
+                let cur: String = v.conn().query_row("SELECT currency FROM security WHERE id=?1", [&a.security_id], |r| r.get(0)).unwrap_or_else(|_| "CAD".into());
+                if cur != "CAD" {
+                    c += a.acb_cad.minor;
+                }
             }
+            peak = peak.max(c);
+        }
+        foreign_cost = peak;
+        if foreign_cost > 0 {
+            notes.push("Foreign property is judged by trading currency here. A foreign company listed in Canada counts too, and a Canadian one bought in USD doesn't: check with your broker.".into());
         }
     }
 
@@ -191,7 +221,8 @@ pub fn tax_year(v: &Vault, year: i32) -> Result<TaxYear> {
     if capital.sales > 0 {
         slips.push(Slip { received: received("T5008", "Broker"), slip: "T5008".into(), issuer: "Broker".into(), why: format!("{} sales", capital.sales) });
     }
-    if i.eligible_dividends > 0 {
+    let has = |field: &str| unconfirmed.iter().any(|u| u.field == field);
+    if i.eligible_dividends > 0 || i.other_dividends > 0 || has("eligible_dividends") || has("other_income") {
         slips.push(Slip { received: received("T5/T3", "Broker"), slip: "T5/T3".into(), issuer: "Broker".into(), why: "Dividends in taxable accounts".into() });
     }
     if i.rrsp > 0 {
@@ -200,7 +231,7 @@ pub fn tax_year(v: &Vault, year: i32) -> Result<TaxYear> {
     if i.fhsa > 0 {
         slips.push(Slip { received: received("T4FHSA", "FHSA"), slip: "T4FHSA".into(), issuer: "FHSA".into(), why: "Contributions this year".into() });
     }
-    for (amt, name, why) in [(i.donations, "Donation receipts", "Donations"), (i.medical, "Medical receipts", "Health spending"), (i.childcare, "Childcare receipts", "Childcare")] {
+    for (amt, name, why) in [(i.donations + i64::from(has("donations")), "Donation receipts", "Donations"), (i.medical + i64::from(has("medical")), "Medical receipts", "Health spending"), (i.childcare, "Childcare receipts", "Childcare")] {
         if amt > 0 {
             slips.push(Slip { received: received(name, "—"), slip: name.into(), issuer: "—".into(), why: why.into() });
         }
@@ -219,5 +250,7 @@ pub fn tax_year(v: &Vault, year: i32) -> Result<TaxYear> {
         t1135: foreign_cost > 100_000 * 100,
         slips,
         notes,
+        unconfirmed,
+        rrsp_carried: cad(rrsp_carried),
     })
 }

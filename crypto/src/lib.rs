@@ -399,3 +399,15 @@ pub fn open_blob(vk: &VaultKey, id: &str, sealed: &[u8]) -> Result<Zeroizing<Vec
 pub fn opaque_id() -> String {
     hex::encode(random::<16>())
 }
+
+/// HMAC-SHA256 of `msg` under a key derived from the vault key for one purpose (`label`).
+/// Lets files kept outside the vault (the audit head) be checked: without the vault key
+/// nobody can write a matching one.
+pub fn vault_mac(key: &VaultKey, label: &str, msg: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::{Digest, Sha256};
+    let sub = Sha256::new().chain_update(b"lifethrift-mac/").chain_update(label.as_bytes()).chain_update(key.0).finalize();
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&sub).expect("any key length");
+    m.update(msg);
+    hex::encode(m.finalize().into_bytes())
+}

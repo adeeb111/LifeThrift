@@ -2404,6 +2404,7 @@ dependencies = [
  "data-encoding",
  "ed25519-dalek",
  "hex",
+ "hmac",
  "pbkdf2",
  "rand_core 0.6.4",
  "serde",

@@ -77,7 +77,8 @@ fn kind_from(s: &str) -> AccountKind {
     pub fn account_balances(v: &Vault, as_of: NaiveDate) -> Result<Vec<AccountBalance>> {
         let mut st = v.conn().prepare(
             "SELECT a.id,a.name,a.kind,a.currency,a.opening_minor,
-                    COALESCE((SELECT SUM(amount_minor) FROM txn t WHERE t.account_id=a.id AND t.status!='void' AND t.posted_on<=?1),0),
+                    -- The opening balance is the balance at the start of its date: lines before it are history, already in it.
+                    COALESCE((SELECT SUM(amount_minor) FROM txn t WHERE t.account_id=a.id AND t.status!='void' AND t.posted_on>=a.opening_date AND t.posted_on<=?1),0),
                     (SELECT MAX(posted_on) FROM txn t WHERE t.account_id=a.id AND t.status!='void'), a.owner
              FROM account a WHERE a.archived=0 ORDER BY a.name",
         )?;
@@ -143,6 +144,7 @@ fn kind_from(s: &str) -> AccountKind {
         let end = month_end(start);
         let prev = start - Duration::days(1);
         let prev_month = format!("{:04}-{:02}", prev.year(), prev.month());
+        use rusqlite::OptionalExtension;
         let mut st = v.conn().prepare(
             "SELECT b.category_id,c.name,b.target_minor,b.currency,b.rollover,
                (SELECT target_minor FROM budget p WHERE p.category_id=b.category_id AND p.month=?4)
@@ -153,29 +155,54 @@ fn kind_from(s: &str) -> AccountKind {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })?
             .collect::<std::result::Result<_, _>>()?;
-        let spent_in = |cat: &str, f: NaiveDate, t: NaiveDate| -> Result<i64> {
+        // Spending in the budget's own currency only (a USD purchase isn't CAD money).
+        let spent_in = |cat: &str, cur: &str, f: NaiveDate, t: NaiveDate| -> Result<i64> {
             Ok(v.conn().query_row(
                 "SELECT COALESCE(SUM(-amount_minor),0) FROM txn_line WHERE category_id=?1 AND status!='void'
-                 AND transfer_group IS NULL AND posted_on BETWEEN ?2 AND ?3",
-                params![cat, f.to_string(), t.to_string()],
+                 AND transfer_group IS NULL AND currency=?4 AND posted_on BETWEEN ?2 AND ?3",
+                params![cat, f.to_string(), t.to_string(), cur],
                 |r| r.get(0),
             )?)
         };
+        // An envelope carries its whole leftover (or overspend) forward, month after month:
+        // what came in, plus this month's target, less this month's spending.
+        let budget_of = |cat: &str, m: NaiveDate| -> Result<Option<(i64, bool)>> {
+            Ok(v.conn()
+                .query_row(
+                    "SELECT target_minor, rollover FROM budget WHERE category_id=?1 AND month=?2",
+                    params![cat, format!("{:04}-{:02}", m.year(), m.month())],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?)
+        };
+        let carried_into = |cat: &str, cur: &str, first: NaiveDate| -> Result<i64> {
+            // Walk back while months roll over (at most two years), then add up going forward.
+            let mut chain = vec![];
+            let mut m = first;
+            for _ in 0..24 {
+                let Some((_, roll)) = budget_of(cat, m)? else { break };
+                if !roll {
+                    break;
+                }
+                let Some(p) = m.checked_sub_months(chrono::Months::new(1)) else { break };
+                match budget_of(cat, p)? {
+                    Some((t, _)) => chain.push((p, t)),
+                    None => break,
+                }
+                m = p;
+            }
+            let mut carry = 0;
+            // The oldest month in the chain had nothing carried in (the walk stopped there).
+            for (p, t) in chain.iter().rev() {
+                carry = t + carry - spent_in(cat, cur, *p, month_end(*p))?;
+            }
+            Ok(carry)
+        };
         let mut out = vec![];
-        for (cat, name, target, cur, rollover, prev_target) in rows {
+        for (cat, name, target, cur, rollover, _prev_target) in rows {
             let currency = Currency::new(&cur)?;
-            let spent = spent_in(&cat, start, end)?;
-            let carried = if rollover {
-                prev_target
-                    .map(|pt| -> Result<i64> {
-                        let ps = NaiveDate::from_ymd_opt(prev.year(), prev.month(), 1).unwrap_or(prev);
-                        Ok(pt - spent_in(&cat, ps, prev)?)
-                    })
-                    .transpose()?
-                    .unwrap_or(0)
-            } else {
-                0
-            };
+            let spent = spent_in(&cat, &cur, start, end)?;
+            let carried = if rollover { carried_into(&cat, &cur, start)? } else { 0 };
             let avail = target + carried;
             out.push(BudgetLine {
                 category_id: cat,
@@ -290,11 +317,26 @@ pub struct Amortization {
 
 /// Loan payoff with optional extra payment. `annual_rate` like 0.0549.
 pub fn amortize(principal: Money, annual_rate: Decimal, per_year: u32, payment: Money, extra: Money) -> Result<Amortization> {
-    if !(1..=365).contains(&per_year) {
+    amortize_compounded(principal, annual_rate, per_year, per_year, payment, extra)
+}
+
+/// Same, with the rate compounded `compound_per_year` times a year. Canadian fixed-rate
+/// mortgages compound twice a year (Interest Act s.6): pass 2. Cards and lines of credit: pass `per_year`.
+pub fn amortize_compounded(principal: Money, annual_rate: Decimal, per_year: u32, compound_per_year: u32, payment: Money, extra: Money) -> Result<Amortization> {
+    if !(1..=365).contains(&per_year) || !(1..=365).contains(&compound_per_year) {
         return Err(lt_core::CoreError::Invalid("payments per year must be 1 to 365".into()));
     }
     let cur = principal.currency;
-    let r = annual_rate / Decimal::from(per_year);
+    let r = if compound_per_year == per_year {
+        annual_rate / Decimal::from(per_year)
+    } else {
+        // Same yearly growth, paid per period: (1 + a/m)^(m/n) - 1.
+        use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+        let a = annual_rate.to_f64().unwrap_or(0.0);
+        let m = compound_per_year as f64;
+        let per = (1.0 + a / m).powf(m / per_year as f64) - 1.0;
+        Decimal::from_f64(per).unwrap_or_default().round_dp(12)
+    };
     let mut bal = principal.minor;
     let mut total_int = 0i64;
     let mut sched = vec![];

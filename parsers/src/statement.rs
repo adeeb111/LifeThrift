@@ -234,7 +234,7 @@ fn number_repeats(items: impl Iterator<Item = (NaiveDate, Money, String, Option<
             let n = seen.entry(key.clone()).or_default();
             let r = format!("{key}#{n}");
             *n += 1;
-            NewTxn { posted_on: date, amount, counterparty: Some(cp), memo, source_ref: Some(r) }
+            NewTxn { posted_on: date, amount, counterparty: Some(cp), memo, source_ref: Some(r), decided: None }
         })
         .collect()
 }

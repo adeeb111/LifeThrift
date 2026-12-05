@@ -122,11 +122,11 @@ async function goalsTab(body: HTMLElement, currency: string) {
     const target = h("input", { inputmode: "decimal", value: g ? (g.target.minor / 10 ** EXP_OF(g.target.currency)).toFixed(EXP_OF(g.target.currency)) : "" }) as HTMLInputElement;
     const by = h("input", { type: "date", value: g?.by ?? "" }) as HTMLInputElement;
     const cur = g?.target.currency ?? currency;
-    const boxes = accts.filter((a) => a.balance.currency === cur && ["chequing", "savings", "cash", "tfsa", "fhsa", "rrsp", "investment"].includes(String(a.kind).toLowerCase()))
+    const boxes = accts.filter((a) => a.balance.currency === cur && ["chequing", "savings", "cash"].includes(String(a.kind).toLowerCase()))
       .map((a) => ({ a, el: h("input", { type: "checkbox", checked: g?.account_ids.includes(a.id) ?? false }) as HTMLInputElement }));
     await modal(g ? g.name : "New goal", h("div", { class: "grid", style: "gap:8px" },
       h("div", { class: "grid g2" }, field("Name", name), field(`Target (${cur})`, target)), field("By (optional)", by),
-      h("div", { class: "small muted" }, "Counts the balance of:"),
+      h("div", { class: "small muted" }, "Counts the balance of (cash accounts; investment values move with markets):"),
       ...boxes.map((b) => h("label", { class: "row" }, b.el, h("span", { class: "grow" }, b.a.name), amt(b.a.balance, false)))),
       [...(g ? [{ label: "Delete", run: async () => { await exec("money", { cmd: "delete_goal", id: g.id }); again(); } }] : []),
        { label: "Save", primary: true, run: async () => {
@@ -330,22 +330,25 @@ async function ahead(body: HTMLElement, currency: string) {
 
 async function debt(body: HTMLElement, currency: string) {
   const p = h("input", { value: "20000", inputmode: "decimal" });
-  const r = h("input", { value: "0.0699" });
+  const r = h("input", { value: "6.99", inputmode: "decimal" });
+  const kind = h("select", { "aria-label": "Kind of loan" }, h("option", { value: "per_payment" }, "Loan, card, line of credit"), h("option", { value: "semi_annual" }, "Mortgage (Canada)")) as HTMLSelectElement;
   const pay = h("input", { value: "450", inputmode: "decimal" });
   const extra = h("input", { value: "0", inputmode: "decimal" });
   const out = h("div", {});
   const run = async () => {
     try {
       const [a, b] = await Promise.all([
-        call("amortize", { principal: p.value, annual_rate: r.value, payment: pay.value, extra: "0", currency }),
-        call("amortize", { principal: p.value, annual_rate: r.value, payment: pay.value, extra: extra.value, currency }),
+        call("amortize", { principal: p.value, annual_rate: r.value, payment: pay.value, extra: "0", currency, compounding: kind.value }),
+        call("amortize", { principal: p.value, annual_rate: r.value, payment: pay.value, extra: extra.value, currency, compounding: kind.value }),
       ]);
       out.replaceChildren(h("div", { class: "grid g2", style: "margin-top:12px" },
         card("As is", "clock", h("div", { class: "stat" }, `${a.paid_off_after_months} mo`), h("div", { class: "small muted" }, `Interest ${money(a.total_interest, { whole: true })}`)),
         card("With extra", "check", h("div", { class: "stat in" }, `${b.paid_off_after_months} mo`), h("div", { class: "small muted" }, `Saves ${money({ minor: a.total_interest.minor - b.total_interest.minor, currency }, { whole: true })}`))));
     } catch (e) { out.replaceChildren(h("div", { class: "note warn" }, icon("alert"), String(e))); }
   };
-  body.replaceChildren(card("Loan payoff", "bank", h("div", { class: "grid g4" }, field("Owing", p), field("Yearly rate (0.0699 = 6.99%)", r), field("Monthly payment", pay), field("Extra each month", extra)),
+  body.replaceChildren(card("Loan payoff", "bank", h("div", { class: "grid g4" }, field("Owing", p), field("Yearly rate %", r), field("Monthly payment", pay), field("Extra each month", extra)),
+    h("div", { style: "margin-top:8px" }, field("Kind", kind)),
+    h("div", { class: "small muted" }, icon("info"), " Canadian fixed-rate mortgages compound twice a year; cards and loans each month."),
     h("button", { class: "btn primary", style: "margin-top:10px", onclick: run }, icon("chart"), "Work it out")), out);
   run();
 }

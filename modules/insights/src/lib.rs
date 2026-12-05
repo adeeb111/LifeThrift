@@ -80,8 +80,10 @@ pub fn net_worth(v: &Vault, as_of: NaiveDate, currency: Currency, rates: &[FxRat
     })
 }
 
-/// Cash day by day: today's cash, minus known obligations and detected recurring bills.
-/// A recurring bill that matches an obligation (same amount, within 5 days) counts once.
+/// Cash day by day: today's cash, minus known obligations and detected recurring bills,
+/// plus pay that repeats, less what's owed on cards (about three weeks out, when a
+/// statement is usually due). A recurring bill that matches an obligation (same amount,
+/// within 5 days) counts once. Anything expected already but not seen yet lands on today.
 pub fn cash_forecast(v: &Vault, today: NaiveDate, days: i64, currency: Currency) -> Result<Vec<(NaiveDate, Money)>> {
     if !v.enabled(lt_money::KEY)? {
         return Ok(vec![]);
@@ -105,10 +107,9 @@ pub fn cash_forecast(v: &Vault, today: NaiveDate, days: i64, currency: Currency)
             let mut d = parse_date(&due);
             let anchor = anchor.unwrap_or_else(|| d.day());
             while d <= end {
-                if d > today {
-                    *events.entry(d).or_default() -= amt;
-                    known.push((d, amt));
-                }
+                let on = d.max(today);
+                *events.entry(on).or_default() -= amt;
+                known.push((on, amt));
                 match rec.as_deref().and_then(|r| lt_household::next_due_on(d, r, anchor)) {
                     Some(n) => d = n,
                     None => break,
@@ -122,13 +123,28 @@ pub fn cash_forecast(v: &Vault, today: NaiveDate, days: i64, currency: Currency)
         }
         let mut d = r.next_expected;
         while d <= end {
-            let dup = known.iter().any(|(kd, ka)| *ka == r.typical.minor && (*kd - d).num_days().abs() <= 5);
-            if d > today && !dup {
-                *events.entry(d).or_default() -= r.typical.minor;
+            let on = d.max(today);
+            let dup = known.iter().any(|(kd, ka)| *ka == r.typical.minor && (*kd - on).num_days().abs() <= 5);
+            if !dup {
+                *events.entry(on).or_default() -= r.typical.minor;
             }
             d += Duration::days(r.cadence_days.max(1));
         }
     }
+    for inc in lt_money::spending::recurring_income(v, today, currency)? {
+        let mut d = inc.next_expected;
+        while d <= end {
+            *events.entry(d.max(today)).or_default() += inc.typical.minor;
+            d += Duration::days(inc.cadence_days.max(1));
+        }
+    }
+    let owed_on_cards: i64 = lt_money::account_balances(v, today)?
+        .into_iter()
+        .filter(|b| matches!(b.kind, AccountKind::CreditCard) && b.balance.currency == currency && b.balance.minor < 0)
+        .map(|b| b.balance.minor)
+        .sum();
+    let card_day = (today + Duration::days(21)).min(end);
+    *events.entry(card_day).or_default() += owed_on_cards;
     let mut out = vec![];
     let mut d = today;
     while d <= end {
@@ -281,9 +297,10 @@ pub fn pace(v: &Vault, today: NaiveDate, currency: Currency) -> Result<Pace> {
     if v.enabled(lt_household::KEY)? {
         for d in lt_household::upcoming_deadlines(v, today, days_left)? {
             if let Some(a) = d.amount.filter(|a| a.currency == currency) {
-                if d.due_on > today && d.due_on <= end {
+                // Still unpaid: due later this month, or already late (it's still coming out).
+                if d.due_on <= end {
                     bills_left += a.minor;
-                    known.push((d.due_on, a.minor));
+                    known.push((d.due_on.max(today), a.minor));
                 }
             }
         }
@@ -293,7 +310,8 @@ pub fn pace(v: &Vault, today: NaiveDate, currency: Currency) -> Result<Pace> {
     for r in recurring.iter().filter(|r| r.latest.currency == currency) {
         let mut d = r.next_expected;
         while d <= end {
-            if d > today && !known.iter().any(|(kd, ka)| *ka == r.typical.minor && (*kd - d).num_days().abs() <= 5) {
+            // A charge that was expected already but hasn't shown up yet still counts.
+            if !known.iter().any(|(kd, ka)| *ka == r.typical.minor && (*kd - d.max(today)).num_days().abs() <= 5) {
                 bills_left += r.typical.minor;
             }
             d += Duration::days(r.cadence_days.max(1));
@@ -314,13 +332,14 @@ pub fn pace(v: &Vault, today: NaiveDate, currency: Currency) -> Result<Pace> {
 
     // Everyday spending rate: this month's spend minus repeating bills, per day so far.
     let days = daily_spend(v, start, today, currency)?;
-    let recurring_spent: i64 = {
+    let recurring_in = |f: NaiveDate, t: NaiveDate| -> Result<i64> {
         let mut st = v.conn().prepare(
             "SELECT COALESCE(counterparty,''), -amount_minor FROM txn WHERE status!='void' AND transfer_group IS NULL AND amount_minor<0 AND currency=?3 AND posted_on BETWEEN ?1 AND ?2",
         )?;
-        let rows: Vec<(String, i64)> = st.query_map(params![start.to_string(), today.to_string(), currency.code()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
-        rows.into_iter().filter(|(p, _)| sub_names.contains(&merchant_name(p))).map(|x| x.1).sum()
+        let rows: Vec<(String, i64)> = st.query_map(params![f.to_string(), t.to_string(), currency.code()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows.into_iter().filter(|(p, _)| sub_names.contains(&merchant_name(p))).map(|x| x.1).sum())
     };
+    let recurring_spent = recurring_in(start, today)?;
     let everyday_so_far = (spent_so_far - recurring_spent).max(0);
 
     // Usual month: average of the last 3 full months.
@@ -329,7 +348,8 @@ pub fn pace(v: &Vault, today: NaiveDate, currency: Currency) -> Result<Pace> {
         let s = start.checked_sub_months(chrono::Months::new(i)).unwrap_or(start);
         let f = lt_money::cash_flow(v, s, lt_money::month_end(s), currency)?;
         if f.expenses.minor > 0 {
-            usual.push(f.expenses.minor);
+            // Everyday part only: bills are already counted above.
+            usual.push((f.expenses.minor - recurring_in(s, lt_money::month_end(s))?).max(0));
         }
     }
     let usual_avg = (!usual.is_empty()).then(|| usual.iter().sum::<i64>() / usual.len() as i64);

@@ -38,6 +38,16 @@ pub struct NewTxn {
     pub counterparty: Option<String>,
     pub memo: Option<String>,
     pub source_ref: Option<String>,
+    /// Filled in by the device that imports (its rules), so every device files the line the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<Decided>,
+}
+
+/// Category and payee name a new line gets, worked out once on the importing device.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Decided {
+    pub category_id: Option<Id>,
+    pub party: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +63,9 @@ pub enum MoneyCmd {
         /// What the file said about itself. Older events don't have it.
         #[serde(default)]
         statement: Option<StatementInfo>,
+        /// Rows dated in a locked period, taken out before recording (so no device adds them).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        skipped_locked: usize,
     },
     /// One category for the whole line (also undoes a split).
     CategorizeTransaction { id: Id, category_id: Option<Id> },
@@ -69,7 +82,18 @@ pub enum MoneyCmd {
     /// Move a rule to place `to` (1 = checked first).
     MoveRule { id: Id, to: i64 },
     /// Run a rule on past lines (after you've seen the preview). Undo with `UndoRuleRun`.
-    ApplyRule { id: Id, run_id: Id, #[serde(default)] only_unset: bool },
+    /// `lines` and `set` are filled in by the device that runs it: every device then
+    /// changes exactly those lines, the same way.
+    ApplyRule {
+        id: Id,
+        run_id: Id,
+        #[serde(default)]
+        only_unset: bool,
+        #[serde(default)]
+        lines: Option<Vec<Id>>,
+        #[serde(default)]
+        set: Option<Decided>,
+    },
     UndoRuleRun { run_id: Id },
     /// Savings goal measured by these accounts' real balances (IDEA-010).
     SaveGoal { id: Id, name: String, target: Money, #[serde(default)] by: Option<NaiveDate>, account_ids: Vec<Id> },
@@ -87,7 +111,20 @@ pub enum MoneyCmd {
     /// Pause or cancel a repeating charge (or set it back to active).
     SetRecurringState { merchant: String, state: String, since: NaiveDate },
     /// What arrived for a transfer home: amount in their currency, the fee charged.
-    SetRemitDetail { txn_id: Id, received: Money, #[serde(default)] fee: Option<Money>, #[serde(default)] recipient: Option<String> },
+    /// `ref_rate`: their currency per one of yours, mid-market, on the day (for the true cost).
+    /// `fee_separate`: the fee came out as its own bank line, not inside the amount sent.
+    SetRemitDetail {
+        txn_id: Id,
+        received: Money,
+        #[serde(default)]
+        fee: Option<Money>,
+        #[serde(default)]
+        recipient: Option<String>,
+        #[serde(default)]
+        ref_rate: Option<String>,
+        #[serde(default)]
+        fee_separate: bool,
+    },
     /// "That E-TRANSFER line went to Jane" (from the e-Transfer email).
     SetParty { txn_id: Id, name: String, source: String },
 }
@@ -127,6 +164,10 @@ pub fn fingerprint(account_id: &str, t: &NewTxn) -> String {
 }
 
 pub struct MoneyFeature;
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
 
 fn bad<T>(m: &str) -> Result<T> {
     Err(CoreError::Invalid(m.into()))
@@ -202,30 +243,35 @@ fn insert_txn(tx: &Transaction, id: &str, account_id: &str, t: &NewTxn, source_k
     if !lt_core::replaying() && locked_through(tx, account_id)?.is_some_and(|l| t.posted_on <= l) {
         return Ok(Insert::Locked);
     }
+    // Older events carry no decision: work it out here, as they always were.
+    let d = match &t.decided {
+        Some(d) => d.clone(),
+        None => decide(tx, &rules::all_in(tx)?, account_id, t)?,
+    };
     tx.execute(
         "INSERT INTO txn(id,account_id,posted_on,amount_minor,currency,counterparty,memo,source_kind,source_ref,fingerprint,created_at,category_id)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(id) DO NOTHING",
-        params![id, account_id, t.posted_on.to_string(), t.amount.minor, t.amount.currency.code(), t.counterparty, t.memo, source_kind, t.source_ref, fp, lt_core::event_time(), auto_category(tx, account_id, t)?],
+        params![id, account_id, t.posted_on.to_string(), t.amount.minor, t.amount.currency.code(), t.counterparty, t.memo, source_kind, t.source_ref, fp, lt_core::event_time(), d.category_id],
     )?;
-    // A rule's name for this line, unless something better already said who it was.
-    let list = rules::all_in(tx)?;
-    // Same meaning as for the category: the first matching rule decides.
-    if let Some(name) = rules::first_match(&list, t.counterparty.as_deref(), t.memo.as_deref(), t.amount.minor, account_id).and_then(|r| r.set_payee.clone()) {
+    if let Some(name) = d.party {
         tx.execute("INSERT OR IGNORE INTO txn_party(txn_id,name,source) VALUES(?1,?2,'rule')", params![id, name])?;
     }
     Ok(Insert::Added)
 }
 
-/// Category for a new line: your rules first (in order), then your merchant names,
-/// then the built-in merchant table.
-fn auto_category(tx: &Transaction, account_id: &str, t: &NewTxn) -> Result<Option<String>> {
-    let list = rules::all_in(tx)?;
-    if let Some(r) = rules::first_match(&list, t.counterparty.as_deref(), t.memo.as_deref(), t.amount.minor, account_id).filter(|r| r.set_category.is_some()) {
-        return Ok(r.set_category.clone());
-    }
-    auto_category_builtin(tx, t)
+/// Category and payee for a new line from this device's rules (first match wins), then
+/// merchant names, then the built-in table. Used when the import is prepared.
+pub fn decide(tx: &Transaction, list: &[rules::Rule], account_id: &str, t: &NewTxn) -> Result<Decided> {
+    let hit = rules::first_match(list, t.counterparty.as_deref(), t.memo.as_deref(), t.amount.minor, account_id);
+    let category_id = match hit.and_then(|r| r.set_category.clone()) {
+        Some(c) => Some(c),
+        None => auto_category_builtin(tx, t)?,
+    };
+    Ok(Decided { category_id, party: hit.and_then(|r| r.set_payee.clone()) })
 }
 
+/// Category for a new line: your rules first (in order), then your merchant names,
+/// then the built-in merchant table.
 /// Your merchant names, then the built-in merchant table. Money out only.
 fn auto_category_builtin(tx: &Transaction, t: &NewTxn) -> Result<Option<String>> {
     let by_name = |name: &str| -> Result<Option<String>> { Ok(tx.query_row("SELECT id FROM category WHERE name=?1", params![name], |r| r.get(0)).optional()?) };
@@ -316,7 +362,7 @@ fn renumber_rules(tx: &Transaction, put: Option<(&str, i64)>) -> Result<()> {
     Ok(())
 }
 
-fn is_split(tx: &Transaction, id: &str) -> Result<bool> {
+pub fn is_split(tx: &Transaction, id: &str) -> Result<bool> {
     Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM txn_split WHERE txn_id=?1)", params![id], |r| r.get(0))?)
 }
 
@@ -331,7 +377,56 @@ impl Feature for MoneyFeature {
         "wallet"
     }
     fn migrations(&self) -> &'static [(u32, &'static str)] {
-        &[(1, include_str!("../schema/001.sql")), (2, include_str!("../schema/002.sql")), (3, include_str!("../schema/003.sql")), (4, include_str!("../schema/004.sql")), (5, include_str!("../schema/005.sql")), (6, include_str!("../schema/006.sql")), (7, include_str!("../schema/007.sql")), (8, include_str!("../schema/008.sql")), (9, include_str!("../schema/009.sql"))]
+        &[(1, include_str!("../schema/001.sql")), (2, include_str!("../schema/002.sql")), (3, include_str!("../schema/003.sql")), (4, include_str!("../schema/004.sql")), (5, include_str!("../schema/005.sql")), (6, include_str!("../schema/006.sql")), (7, include_str!("../schema/007.sql")), (8, include_str!("../schema/008.sql")), (9, include_str!("../schema/009.sql")), (10, include_str!("../schema/010.sql"))]
+    }
+
+    /// Decide here, record the decision: categories from this device's rules, rows in a
+    /// locked period left out, the lines a rule run touches, a new rule's place.
+    fn prepare(&self, tx: &Transaction, cmd: Command) -> Result<Command> {
+        let c = match cmd.parse::<MoneyCmd>()? {
+            MoneyCmd::AddTransaction { id, account_id, mut txn, source_kind } => {
+                if txn.decided.is_none() {
+                    txn.decided = Some(decide(tx, &rules::all_in(tx)?, &account_id, &txn)?);
+                }
+                MoneyCmd::AddTransaction { id, account_id, txn, source_kind }
+            }
+            MoneyCmd::ImportTransactions { account_id, rows, source_kind, batch_id, statement, skipped_locked } => {
+                let list = rules::all_in(tx)?;
+                let lock = locked_through(tx, &account_id)?;
+                let mut kept = Vec::with_capacity(rows.len());
+                let mut skipped = skipped_locked;
+                for mut r in rows {
+                    if lock.is_some_and(|l| r.posted_on <= l) {
+                        // Only lines not already here count as "left out".
+                        let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM txn WHERE fingerprint=?1)", params![fingerprint(&account_id, &r)], |x| x.get(0))?;
+                        if !known {
+                            skipped += 1;
+                        }
+                        continue;
+                    }
+                    if r.decided.is_none() {
+                        r.decided = Some(decide(tx, &list, &account_id, &r)?);
+                    }
+                    kept.push(r);
+                }
+                MoneyCmd::ImportTransactions { account_id, rows: kept, source_kind, batch_id, statement, skipped_locked: skipped }
+            }
+            MoneyCmd::ApplyRule { id, run_id, only_unset, lines: None, .. } => {
+                let rule = rules::get_in(tx, &id)?.ok_or_else(|| CoreError::NotFound(format!("rule {id}")))?;
+                let lines = rules::hits_in(tx, &rule, only_unset)?.into_iter().map(|h| h.txn_id).collect();
+                MoneyCmd::ApplyRule { id, run_id, only_unset, lines: Some(lines), set: Some(Decided { category_id: rule.set_category, party: rule.set_payee }) }
+            }
+            MoneyCmd::SaveRule { mut rule } => {
+                let count: i64 = tx.query_row("SELECT COUNT(*) FROM txn_rule WHERE id!=?1", params![rule.id], |r| r.get(0))?;
+                let existing: Option<i64> = tx.query_row("SELECT position FROM txn_rule WHERE id=?1", params![rule.id], |r| r.get(0)).optional()?;
+                if rule.position < 1 {
+                    rule.position = existing.unwrap_or(count + 1);
+                }
+                MoneyCmd::SaveRule { rule }
+            }
+            other => other,
+        };
+        Ok(c.into_command())
     }
 
     fn validate(&self, cmd: &Command) -> Result<()> {
@@ -389,16 +484,21 @@ impl Feature for MoneyFeature {
                     params![txn_id, name.trim(), source],
                 )?;
             }
-            MoneyCmd::SetRemitDetail { txn_id, received, fee, recipient } => {
+            MoneyCmd::SetRemitDetail { txn_id, received, fee, recipient, ref_rate, fee_separate } => {
+                let ref_rate = ref_rate.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+                if ref_rate.as_deref().is_some_and(|r| r.parse::<f64>().map(|x| x <= 0.0).unwrap_or(true)) {
+                    return bad("the day's rate must be a number above zero");
+                }
                 tx.execute(
-                    "INSERT INTO remit_detail(txn_id,received_minor,received_currency,fee_minor,recipient) VALUES(?1,?2,?3,?4,?5)
-                     ON CONFLICT(txn_id) DO UPDATE SET received_minor=excluded.received_minor,received_currency=excluded.received_currency,fee_minor=excluded.fee_minor,recipient=excluded.recipient",
-                    params![txn_id, received.minor, received.currency.code(), fee.map(|f| f.minor).unwrap_or(0), recipient],
+                    "INSERT INTO remit_detail(txn_id,received_minor,received_currency,fee_minor,recipient,ref_rate,fee_separate) VALUES(?1,?2,?3,?4,?5,?6,?7)
+                     ON CONFLICT(txn_id) DO UPDATE SET received_minor=excluded.received_minor,received_currency=excluded.received_currency,fee_minor=excluded.fee_minor,
+                       recipient=excluded.recipient,ref_rate=excluded.ref_rate,fee_separate=excluded.fee_separate",
+                    params![txn_id, received.minor, received.currency.code(), fee.map(|f| f.minor).unwrap_or(0), recipient, ref_rate, fee_separate],
                 )?;
             }
-            MoneyCmd::ImportTransactions { account_id, rows, source_kind, batch_id, statement } => {
+            MoneyCmd::ImportTransactions { account_id, rows, source_kind, batch_id, statement, skipped_locked } => {
                 let cur = account_currency(tx, &account_id)?;
-                let mut locked = 0;
+                let mut locked = skipped_locked;
                 for (i, r) in rows.iter().enumerate() {
                     if r.amount.currency.code() != cur {
                         return bad(&format!("row {} currency differs from the account", i + 1));
@@ -448,8 +548,8 @@ impl Feature for MoneyFeature {
                     return bad("a later date is already locked");
                 }
                 let sum: i64 = tx.query_row(
-                    "SELECT COALESCE(SUM(amount_minor),0) FROM txn WHERE account_id=?1 AND status!='void' AND posted_on<=?2",
-                    params![account_id, through.to_string()],
+                    "SELECT COALESCE(SUM(amount_minor),0) FROM txn WHERE account_id=?1 AND status!='void' AND posted_on>=?3 AND posted_on<=?2",
+                    params![account_id, through.to_string(), opening_date],
                     |r| r.get(0),
                 )?;
                 let have = opening + sum;
@@ -479,6 +579,9 @@ impl Feature for MoneyFeature {
                 let count: i64 = tx.query_row("SELECT COUNT(*) FROM txn_rule WHERE id!=?1", params![rule.id], |r| r.get(0))?;
                 let existing: Option<i64> = tx.query_row("SELECT position FROM txn_rule WHERE id=?1", params![rule.id], |r| r.get(0)).optional()?;
                 let pos = if rule.position >= 1 { rule.position.min(count + 1) } else { existing.unwrap_or(count + 1) };
+                // From another device: keep its place number and sort ties by id, so every device
+                // ends with the same order whatever order the rules arrived in.
+                let replay = lt_core::replaying();
                 tx.execute(
                     "INSERT INTO txn_rule(id,position,field,op,value,min_minor,max_minor,account_id,set_category,set_payee,enabled) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
                      ON CONFLICT(id) DO UPDATE SET field=excluded.field,op=excluded.op,value=excluded.value,min_minor=excluded.min_minor,max_minor=excluded.max_minor,
@@ -486,7 +589,12 @@ impl Feature for MoneyFeature {
                     params![rule.id, pos, rule.field, rule.op, rule.value.trim(), rule.min_minor, rule.max_minor, rule.account_id, rule.set_category,
                         rule.set_payee.as_deref().map(str::trim).filter(|x| !x.is_empty()), rule.enabled],
                 )?;
-                place_rule(tx, &rule.id, pos)?;
+                if replay {
+                    tx.execute("UPDATE txn_rule SET position=?2 WHERE id=?1", params![rule.id, rule.position.max(1)])?;
+                    renumber_rules(tx, None)?;
+                } else {
+                    place_rule(tx, &rule.id, pos)?;
+                }
             }
             MoneyCmd::DeleteRule { id } => {
                 if tx.execute("DELETE FROM txn_rule WHERE id=?1", params![id])? == 0 {
@@ -500,11 +608,24 @@ impl Feature for MoneyFeature {
                 }
                 place_rule(tx, &id, to.max(1))?;
             }
-            MoneyCmd::ApplyRule { id, run_id, only_unset } => {
-                let rule = rules::get_in(tx, &id)?.ok_or_else(|| CoreError::NotFound(format!("rule {id}")))?;
-                let hits = rules::hits_in(tx, &rule, only_unset)?;
+            MoneyCmd::ApplyRule { id, run_id, only_unset, lines, set } => {
+                // The device that ran it chose the lines and what to set; others follow that exactly.
+                let (ids, set) = match (lines, set) {
+                    (Some(l), Some(s)) => (l, s),
+                    _ => {
+                        let rule = rules::get_in(tx, &id)?.ok_or_else(|| CoreError::NotFound(format!("rule {id}")))?;
+                        let ids = rules::hits_in(tx, &rule, only_unset)?.into_iter().map(|h| h.txn_id).collect();
+                        (ids, Decided { category_id: rule.set_category, party: rule.set_payee })
+                    }
+                };
+                let rule = rules::Rule { set_category: set.category_id.clone(), set_payee: set.party.clone(), ..rules::Rule::blank(&id) };
+                let hits: Vec<String> = ids
+                    .into_iter()
+                    .filter(|t| tx.query_row("SELECT EXISTS(SELECT 1 FROM txn WHERE id=?1)", params![t], |r| r.get::<_, bool>(0)).unwrap_or(false))
+                    .collect();
                 tx.execute("INSERT INTO txn_rule_run(id,rule_id,at,changed) VALUES(?1,?2,?3,?4)", params![run_id, id, lt_core::event_time(), hits.len() as i64])?;
-                for h in &hits {
+                for txn_id in &hits {
+                    let h = rules::HitId { txn_id: txn_id.clone() };
                     let old_cat: Option<String> = tx.query_row("SELECT category_id FROM txn WHERE id=?1", params![h.txn_id], |r| r.get(0))?;
                     let old_party: Option<(String, String)> = tx.query_row("SELECT name, source FROM txn_party WHERE txn_id=?1", params![h.txn_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
                     tx.execute(
@@ -577,11 +698,18 @@ impl Feature for MoneyFeature {
                     if account_currency(tx, a)? != target.currency.code() {
                         return bad("the accounts must be in the goal's currency");
                     }
+                    // Progress is the account's cash balance; investment accounts would show cash only.
+                    let kind: String = tx.query_row("SELECT kind FROM account WHERE id=?1", params![a], |r| r.get(0))?;
+                    if !lt_core::replaying() && !matches!(kind.as_str(), "chequing" | "savings" | "cash") {
+                        return bad("goals use chequing, savings or cash accounts");
+                    }
                     let other: Option<String> = tx
                         .query_row("SELECT g.name FROM goal_account ga JOIN goal g ON g.id=ga.goal_id WHERE ga.account_id=?1 AND ga.goal_id!=?2", params![a, id], |r| r.get(0))
                         .optional()?;
                     if let Some(g) = other {
-                        return bad(&format!("that account already counts toward “{g}”"));
+                        if !lt_core::replaying() {
+                            return bad(&format!("that account already counts toward “{g}”"));
+                        }
                     }
                 }
                 tx.execute(
@@ -591,6 +719,16 @@ impl Feature for MoneyFeature {
                 )?;
                 tx.execute("DELETE FROM goal_account WHERE goal_id=?1", params![id])?;
                 for a in &account_ids {
+                    // Two devices gave one account to two goals: the goal with the smaller id
+                    // keeps it, everywhere, whatever order the changes arrive in.
+                    let holder: Option<String> = tx.query_row("SELECT goal_id FROM goal_account WHERE account_id=?1", params![a], |r| r.get(0)).optional()?;
+                    match holder {
+                        Some(h) if h.as_str() < id.as_str() => continue,
+                        Some(h) => {
+                            tx.execute("DELETE FROM goal_account WHERE goal_id=?1 AND account_id=?2", params![h, a])?;
+                        }
+                        None => {}
+                    }
                     tx.execute("INSERT INTO goal_account(goal_id,account_id) VALUES(?1,?2)", params![id, a])?;
                 }
             }
@@ -604,9 +742,13 @@ impl Feature for MoneyFeature {
                 let (amount, currency, transfer): (i64, String, Option<String>) = tx
                     .query_row("SELECT amount_minor, currency, transfer_group FROM txn WHERE id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                     .map_err(|_| CoreError::NotFound(format!("transaction {id}")))?;
-                tx.execute("DELETE FROM txn_split WHERE txn_id=?1", params![id])?;
+                let replay = lt_core::replaying();
                 if !parts.is_empty() {
                     if transfer.is_some() {
+                        // A transfer always wins over a split, on every device.
+                        if replay {
+                            return Ok(out);
+                        }
                         return bad("a transfer between your accounts can't be split");
                     }
                     if parts.len() < 2 {
@@ -619,9 +761,14 @@ impl Feature for MoneyFeature {
                         return bad("each part must be money the same way as the line, and not zero");
                     }
                     let sum: i64 = parts.iter().map(|p| p.amount.minor).sum();
+                    if sum != amount && replay {
+                        // The amount changed on this device meanwhile: ask which one is right.
+                        return Err(CoreError::Conflict("split".into()));
+                    }
                     if sum != amount {
                         return bad(&format!("parts add up to {} but the line is {}", Money::from_minor(sum, parts[0].amount.currency), Money::from_minor(amount, parts[0].amount.currency)));
                     }
+                    tx.execute("DELETE FROM txn_split WHERE txn_id=?1", params![id])?;
                     for (i, p) in parts.iter().enumerate() {
                         tx.execute(
                             "INSERT INTO txn_split(txn_id,seq,category_id,amount_minor,memo) VALUES(?1,?2,?3,?4,?5)",
@@ -629,6 +776,8 @@ impl Feature for MoneyFeature {
                         )?;
                     }
                     tx.execute("UPDATE txn SET category_id=NULL WHERE id=?1", params![id])?;
+                } else {
+                    tx.execute("DELETE FROM txn_split WHERE txn_id=?1", params![id])?;
                 }
             }
             MoneyCmd::EditTransactionAmount { id, expected, new } => {
@@ -636,6 +785,9 @@ impl Feature for MoneyFeature {
                     return Err(CoreError::Conflict("amount".into()));
                 }
                 if is_split(tx, &id)? {
+                    if lt_core::replaying() {
+                        return Err(CoreError::Conflict("amount".into()));
+                    }
                     return bad("this line is split: undo the split first, then change the amount");
                 }
                 check_open(tx, &id)?;
@@ -654,12 +806,17 @@ impl Feature for MoneyFeature {
             }
             MoneyCmd::LinkTransfer { from_txn, to_txn } => {
                 if is_split(tx, &from_txn)? || is_split(tx, &to_txn)? {
-                    return bad("a split line can't be a transfer: undo the split first");
+                    if !lt_core::replaying() {
+                        return bad("a split line can't be a transfer: undo the split first");
+                    }
+                    // A transfer always wins over a split, on every device.
+                    tx.execute("DELETE FROM txn_split WHERE txn_id IN (?1,?2)", params![from_txn, to_txn])?;
                 }
                 if amount_of(tx, &from_txn)?.signum() == amount_of(tx, &to_txn)?.signum() {
                     return bad("a transfer is money out of one account and into another");
                 }
-                tx.execute("UPDATE txn SET transfer_group=?1 WHERE id IN (?2,?3)", params![lt_core::new_id(), from_txn, to_txn])?;
+                // Same group id on every device.
+                tx.execute("UPDATE txn SET transfer_group=?1 WHERE id IN (?2,?3)", params![format!("tg-{from_txn}-{to_txn}"), from_txn, to_txn])?;
             }
             MoneyCmd::LinkRefund { refund_txn, original_txn } => {
                 amount_of(tx, &original_txn)?;
@@ -700,9 +857,16 @@ impl Feature for MoneyFeature {
     }
 
     fn record_conflict(&self, tx: &Transaction, cmd: &Command, field: &str, device: &str) -> Result<()> {
-        if let MoneyCmd::EditTransactionAmount { id, new, .. } = cmd.parse::<MoneyCmd>()? {
-            let local = amount_of(tx, &id)?;
-            insert_conflict(tx, KEY, "txn", &id, field, &local.to_string(), &new.minor.to_string(), device)?;
+        match cmd.parse::<MoneyCmd>()? {
+            MoneyCmd::EditTransactionAmount { id, new, .. } => {
+                let local = amount_of(tx, &id)?;
+                insert_conflict(tx, KEY, "txn", &id, field, &local.to_string(), &new.minor.to_string(), device)?;
+            }
+            MoneyCmd::SplitTransaction { id, parts } => {
+                let local = amount_of(tx, &id)?;
+                insert_conflict(tx, KEY, "txn", &id, "split", &local.to_string(), &serde_json::to_string(&parts)?, device)?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -711,7 +875,23 @@ impl Feature for MoneyFeature {
         if !keep_local && row.entity == "txn" && row.field == "amount" {
             let v: i64 = row.remote_json.parse().map_err(|_| CoreError::Invalid("bad conflict value".into()))?;
             check_open(tx, &row.entity_id)?;
+            // Parts can't add up to a new amount: the split goes, re-split if you want.
+            tx.execute("DELETE FROM txn_split WHERE txn_id=?1", params![row.entity_id])?;
             tx.execute("UPDATE txn SET amount_minor=?2 WHERE id=?1", params![row.entity_id, v])?;
+        }
+        if !keep_local && row.entity == "txn" && row.field == "split" {
+            // Use the other device's split: its parts set the amount too.
+            let parts: Vec<SplitPart> = serde_json::from_str(&row.remote_json)?;
+            check_open(tx, &row.entity_id)?;
+            let sum: i64 = parts.iter().map(|p| p.amount.minor).sum();
+            tx.execute("UPDATE txn SET amount_minor=?2, category_id=NULL WHERE id=?1", params![row.entity_id, sum])?;
+            tx.execute("DELETE FROM txn_split WHERE txn_id=?1", params![row.entity_id])?;
+            for (i, p) in parts.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO txn_split(txn_id,seq,category_id,amount_minor,memo) VALUES(?1,?2,?3,?4,?5)",
+                    params![row.entity_id, i as i64 + 1, p.category_id, p.amount.minor, p.memo],
+                )?;
+            }
         }
         Ok(())
     }

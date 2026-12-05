@@ -18,6 +18,7 @@ async function safety(body: HTMLElement) {
   const st = await call("status");
   const conflicts: any[] = await call("conflicts");
   const audit = await call("audit");
+  const refused: any[] = await call("sync_refused").catch(() => []);
   const remember = h("input", { type: "checkbox", checked: st.remembered });
   remember.addEventListener("change", async () => { await call("remember", { on: remember.checked }); toast(remember.checked ? "This PC will open without the passphrase" : "Passphrase needed each time"); });
   body.replaceChildren(h("div", { class: "grid g2" },
@@ -37,10 +38,13 @@ async function safety(body: HTMLElement) {
       h("button", { class: "btn", style: "margin-top:10px", onclick: changePass }, icon("key"), "Change passphrase")),
     card("History", audit.ok ? "check" : "alert",
       audit.ok
-        ? h("div", { class: "small muted" }, `${audit.count} changes, each sealed to the one before. Nothing edited or removed.`)
+        ? h("div", { class: "small muted" }, `${audit.count} changes, each sealed to the one before. Checked when you unlocked: no sign of edits or removals.`)
         : h("div", {}, h("div", { class: "tag warn" }, "Check this"), h("div", { class: "small", style: "margin-top:6px" }, audit.warning ?? "History was changed"),
             h("div", { class: "small muted" }, "Restore a backup if you didn't expect this."),
             h("button", { class: "btn", style: "margin-top:10px", onclick: async () => { await call("audit_accept"); safety(body); } }, "I've checked it"))),
+    refused.length ? card("Changes from other devices not applied", "alert",
+      h("div", { class: "small muted" }, "These arrived but couldn't be applied here. Usually something was changed on both devices at once; redo it on this one if it's still needed."),
+      ...refused.slice(-8).reverse().map((r: any) => h("div", { class: "row small" }, h("span", { class: "grow" }, `${r.what} · ${String(r.at).slice(0, 10)}`), h("span", { class: "muted" }, r.why)))) : null,
     card("Conflicts", "alert", ...(conflicts.length ? conflicts.map((c) => h("div", { class: "row" }, h("span", { class: "grow" }, `${c.entity} ${c.field}`),
       h("span", { class: "small" }, `here ${shown(c, c.local_json)} · other ${shown(c, c.remote_json)}`),
       h("button", { class: "btn", onclick: async () => { await exec("core", { cmd: "resolve_conflict", id: c.id, keep_local: true }); safety(body); } }, "Keep here"),

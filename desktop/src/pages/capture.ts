@@ -166,13 +166,14 @@ export async function newAccount(kind = "chequing"): Promise<any | null> {
   const since = h("input", { type: "date", value: isoToday() });
   let created: any = null;
   await modal("New account", h("div", { class: "grid g2" }, field("Name", name), field("Type", k), field("Currency", cur), field("Balance on start date", opening), field("Start date", since),
-    h("div", { class: "small muted", style: "grid-column:1/-1" }, icon("info"), " The balance on the start date. Statements from before it still import.")),
+    h("div", { class: "small muted", style: "grid-column:1/-1" }, icon("info"), " Balance at the start of that day. Older statements still import as history; they don't change it. Cards and loans: what you owe (type -50 if they owe you).")),
     [{ label: "Create", primary: true, run: async () => {
       const m = toMinor(opening.value, cur.value);
       if (!name.value.trim() || m === null) { toast("Name and balance are needed", true); return false; }
       const liability = ["credit_card", "line_of_credit", "loan", "mortgage"].includes(k.value);
       const id = crypto.randomUUID();
-      const open: Money = { minor: liability ? -Math.abs(m) : m, currency: cur.value };
+      // Owed on a card or loan is stored as negative; a card in credit (typed with a minus) as positive.
+      const open: Money = { minor: liability ? -m : m, currency: cur.value };
       await exec("core", { cmd: "create_account", account: { id, name: name.value.trim(), institution: null, kind: k.value, currency: cur.value, opening: open, opening_date: since.value } });
       created = { id, name: name.value.trim(), kind: k.value };
     } }]);

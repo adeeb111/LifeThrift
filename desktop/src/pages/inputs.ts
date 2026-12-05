@@ -21,7 +21,7 @@ export default async function inputs(root: HTMLElement) {
   const rooms = d.rooms ?? {};
 
   // What changed, keyed by where it gets saved.
-  const changes: { assumptions: Record<string, string>; settings: Record<string, string>; rooms: Record<string, any>; return: Record<string, number | null>; names: Record<string, string>; owners: Record<string, string> } = { assumptions: {}, settings: {}, rooms: {}, return: {}, names: {}, owners: {} };
+  const changes: { assumptions: Record<string, string>; settings: Record<string, string>; rooms: Record<string, any>; return: Record<string, number | boolean | null>; names: Record<string, string>; owners: Record<string, string> } = { assumptions: {}, settings: {}, rooms: {}, return: {}, names: {}, owners: {} };
   const fields: Field[] = [];
   const assume = (group: string, key: string, kind: Field["kind"] = "num") => {
     const a = A.get(key);
@@ -84,6 +84,13 @@ export default async function inputs(root: HTMLElement) {
   slip("rrsp", "RRSP", "Contribution receipts");
   slip("fhsa", "FHSA", "T4FHSA");
   slip("interest", "Interest", "T5");
+  slip("eligible_dividends", "Eligible dividends (actual, not grossed up)", "T5 box 24 / T3 box 49");
+  slip("other_dividends", "Other dividends (actual)", "T5 box 10 / T3 box 23");
+  slip("spouse_net_income", "Spouse's net income", "Their return, line 23600 (for the Ontario LIFT credit)");
+  fields.push({ group: "slips", key: "children", label: "Children 18 or under", kind: "select", value: String(ret.children ?? 0), options: ["0", "1", "2", "3", "4", "5", "6"], hint: "Ontario tax reduction",
+    save: (raw) => { changes.return.children = Number(raw) || 0; } });
+  fields.push({ group: "slips", key: "first_home", label: "Bought your first home this year", kind: "select", value: ret.first_home ? "yes" : "", options: ["", "yes"], hint: "$10,000 home buyers' amount (can be shared with a spouse)",
+    save: (raw) => { changes.return.first_home = raw === "yes"; } });
   room("tfsa", "TFSA room on Jan 1", "CRA My Account → TFSA");
   room("rrsp", "RRSP deduction limit", "Notice of Assessment", true);
   room("fhsa", "FHSA participation room", "Notice of Assessment");

@@ -17,7 +17,7 @@ pub use error::{CoreError, Result};
 pub use feature::{Command, ConflictRow, Feature, Outcome};
 pub use model::{new_id, parse_date, Account, AccountKind, Id};
 pub use money::{find_rate, Currency, FxRate, Money, Rounding};
-pub use vault::{event_time, replaying, AuditEvent, FeatureInfo, Vault};
+pub use vault::{event_device, event_time, replaying, AuditEvent, FeatureInfo, Vault};
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 

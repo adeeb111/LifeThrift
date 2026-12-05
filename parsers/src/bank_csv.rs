@@ -230,6 +230,7 @@ pub fn parse(bytes: &[u8], mapping: &Mapping, currency: Currency, source_name: &
                 Some(c) if !get(c).is_empty() => Some(get(c).to_string()),
                 _ => None,
             },
+            decided: None,
         });
     }
     // No bank reference: key each row by what it is, not where it sits in the file, so the

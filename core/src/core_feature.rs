@@ -74,7 +74,7 @@ impl Feature for CoreFeature {
     }
 
     fn apply(&self, tx: &Transaction, cmd: &Command) -> Result<Outcome> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = crate::vault::event_time();
         match cmd.parse::<CoreCmd>()? {
             CoreCmd::SetModule { module, enabled } => {
                 tx.execute(
@@ -158,7 +158,7 @@ pub(crate) fn apply_with_registry(tx: &Transaction, all: &[Arc<dyn Feature>], cm
 pub fn insert_conflict(tx: &Transaction, module: &str, entity: &str, entity_id: &str, field: &str, local: &str, remote: &str, device: &str) -> Result<()> {
     tx.execute(
         "INSERT INTO conflict(id,module,entity,entity_id,field,local_json,remote_json,remote_device,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![crate::model::new_id(), module, entity, entity_id, field, local, remote, device, chrono::Utc::now().to_rfc3339()],
+        params![crate::model::new_id(), module, entity, entity_id, field, local, remote, device, crate::vault::event_time()],
     )?;
     Ok(())
 }

@@ -141,7 +141,7 @@ pub fn unlock(dir: &Path, how: Unlock) -> Result<Session, String> {
     let device = keys::open_device(&vk, &k.device_sealed_b64)?;
     let mut vault = open(dir, &vk, &k)?;
     apply_online(&vault);
-    let audit_warning = check_anchor(dir, &vault);
+    let audit_warning = check_anchor(dir, &vault, &vk);
     add_tax_categories(&mut vault).map_err(|e| e.to_string())?;
     let s = Session { vault, vk, keys: k, device, data_dir: dir.to_path_buf(), audit_warning };
     save_anchor(&s);
@@ -158,28 +158,41 @@ pub fn apply_online(vault: &Vault) {
 
 // --- Audit head anchor (IDEA-011) ---
 // The chain inside the vault shows edits; a copy of its head kept outside the
-// vault shows a cut-off end (events removed from the tail). Hashes only: the
+// vault shows a cut-off end (events removed from the tail). The copy is signed with
+// a key from the vault key, so it can't be swapped without the key. Hashes only: the
 // file says nothing about what's in the vault.
 
 fn anchor_path(dir: &Path) -> PathBuf {
     dir.join("audit-head.json")
 }
 
+fn anchor_mac(vk: &VaultKey, count: i64, head: &str) -> String {
+    lt_crypto::vault_mac(vk, "audit-head", format!("{count}|{head}").as_bytes())
+}
+
 /// What's wrong with the audit trail, if anything, compared with the saved head.
-pub fn check_anchor(dir: &Path, vault: &Vault) -> Option<String> {
+/// A break you already looked at ("I've checked it") isn't raised again.
+pub fn check_anchor(dir: &Path, vault: &Vault, vk: &VaultKey) -> Option<String> {
     let check = match vault.check_audit() {
         Ok(c) => c,
         Err(e) => return Some(format!("couldn't check the history: {e}")),
     };
-    if let Some(at) = check.broken_at {
+    let accepted: i64 = vault.meta_get("audit_accepted_through").ok().flatten().and_then(|x| x.parse().ok()).unwrap_or(0);
+    if let Some(at) = check.broken_at.filter(|at| *at > accepted) {
         return Some(format!("history entry {at} was changed or removed"));
     }
-    let file = std::fs::read(anchor_path(dir)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let Some(saved) = file else {
+    let raw = std::fs::read(anchor_path(dir)).ok();
+    let Some(raw) = raw else {
         // Never saved yet (first unlock after this update): nothing to compare. Saved before: someone removed it.
         return vault.meta_get("audit_anchor").ok().flatten().map(|_| "the copy of your history kept on this PC is missing".to_string());
     };
-    let (Some(count), Some(head)) = (saved["count"].as_i64(), saved["head"].as_str()) else { return None };
+    let saved: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
+    let (Some(count), Some(head), Some(mac)) = (saved["count"].as_i64(), saved["head"].as_str(), saved["mac"].as_str()) else {
+        return Some("the copy of your history kept on this PC is damaged".into());
+    };
+    if mac != anchor_mac(vk, count, head) {
+        return Some("the copy of your history kept on this PC was replaced".into());
+    }
     if check.count < count {
         return Some(format!("history is shorter than last time ({} of {count} entries)", check.count));
     }
@@ -198,7 +211,7 @@ pub fn save_anchor(s: &Session) {
     // Cheap: the last stored link. The full walk of the chain runs on unlock.
     let Ok((count, head)) = s.vault.audit_tip() else { return };
     let path = anchor_path(&s.data_dir);
-    let body = json!({ "count": count, "head": head }).to_string();
+    let body = json!({ "count": count, "head": head, "mac": anchor_mac(&s.vk, count, &head) }).to_string();
     if std::fs::read_to_string(&path).ok().as_deref() == Some(body.as_str()) {
         return;
     }
@@ -206,6 +219,26 @@ pub fn save_anchor(s: &Session) {
     if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
         let _ = s.vault.meta_set("audit_anchor", "1");
     }
+}
+
+/// "I've checked it": breaks up to now stop warning, and the saved copy starts again from here.
+pub fn accept_audit(s: &mut Session) {
+    if let Ok(c) = s.vault.check_audit() {
+        if let Some(at) = c.broken_at {
+            let last: i64 = s.vault.conn().query_row("SELECT COALESCE(MAX(seq),0) FROM audit_event", [], |r| r.get(0)).unwrap_or(at);
+            let _ = s.vault.meta_set("audit_accepted_through", &last.to_string());
+        }
+    }
+    s.audit_warning = None;
+    save_anchor(s);
+}
+
+/// After a restore the old copy belongs to the old vault: start a new one, keeping any
+/// warning about the restored history itself.
+pub fn fresh_anchor(s: &mut Session) {
+    let broken = s.vault.check_audit().ok().and_then(|c| c.broken_at);
+    s.audit_warning = broken.map(|at| format!("history entry {at} was changed or removed"));
+    save_anchor(s);
 }
 
 /// New passphrase (needs the vault open). The recovery secret stays the same.
@@ -405,21 +438,27 @@ mod anchor_tests {
     fn saved_head_catches_a_cut_off_history() {
         let dir = std::env::temp_dir().join(format!("lt-anchor-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let vk = VaultKey::generate();
         let mut v = Vault::open_in_memory("dev-a", vec![]).unwrap();
         for i in 0..3 {
             v.execute(CoreCmd::CreateCategory { id: format!("c{i}"), name: format!("Cat {i}"), parent_id: None, kind: "expense".into() }.into_command()).unwrap();
         }
-        assert_eq!(check_anchor(&dir, &v), None, "no saved head yet");
+        assert_eq!(check_anchor(&dir, &v, &vk), None, "no saved head yet");
         let c = v.check_audit().unwrap();
-        let put = |count: i64, head: &str| std::fs::write(anchor_path(&dir), json!({ "count": count, "head": head }).to_string()).unwrap();
+        let put = |count: i64, head: &str| std::fs::write(anchor_path(&dir), json!({ "count": count, "head": head, "mac": anchor_mac(&vk, count, head) }).to_string()).unwrap();
         put(c.count, &c.head);
-        assert_eq!(check_anchor(&dir, &v), None, "matches");
+        assert_eq!(check_anchor(&dir, &v, &vk), None, "matches");
         v.execute(CoreCmd::CreateCategory { id: "c9".into(), name: "Later".into(), parent_id: None, kind: "expense".into() }.into_command()).unwrap();
-        assert_eq!(check_anchor(&dir, &v), None, "newer events on top are fine");
+        assert_eq!(check_anchor(&dir, &v, &vk), None, "newer events on top are fine");
         put(c.count + 50, &c.head);
-        assert!(check_anchor(&dir, &v).unwrap().contains("shorter"));
+        assert!(check_anchor(&dir, &v, &vk).unwrap().contains("shorter"));
         put(c.count, "0000");
-        assert!(check_anchor(&dir, &v).unwrap().contains("doesn't match"));
+        assert!(check_anchor(&dir, &v, &vk).unwrap().contains("doesn't match"));
+        // Written without the vault key: caught.
+        std::fs::write(anchor_path(&dir), json!({ "count": 1, "head": "x", "mac": "00" }).to_string()).unwrap();
+        assert!(check_anchor(&dir, &v, &vk).unwrap().contains("replaced"));
+        std::fs::write(anchor_path(&dir), "{}").unwrap();
+        assert!(check_anchor(&dir, &v, &vk).unwrap().contains("damaged"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

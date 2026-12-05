@@ -28,6 +28,9 @@ pub struct Obligation {
     pub document_id: Option<Id>,
     /// The words in the contract this came from, so you can check it.
     pub source_clause: Option<String>,
+    /// Spending category for a bill (rent, phone...).
+    #[serde(default)]
+    pub category_id: Option<Id>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,9 +40,11 @@ pub enum HouseholdCmd {
     AddAsset { id: Id, name: String, kind: String, currency: Currency, details_json: String },
     AddValuation { id: Id, asset_id: Id, valued_on: NaiveDate, value: Money, source: String },
     AddObligation { obligation: Obligation },
-    CompleteObligation { id: Id },
+    /// `due` is the date being marked (filled in when recorded): if another device already
+    /// moved this reminder on, it isn't moved twice.
+    CompleteObligation { id: Id, #[serde(default)] due: Option<NaiveDate> },
     /// Scheduled entries (IDEA-009): this one won't happen; move to the next date.
-    SkipObligation { id: Id },
+    SkipObligation { id: Id, #[serde(default)] due: Option<NaiveDate> },
     /// Later this time only. The next one goes back to its usual day.
     PostponeObligation { id: Id, to: NaiveDate },
     RemoveObligation { id: Id },
@@ -106,6 +111,23 @@ impl Feature for HouseholdFeature {
         &[(1, include_str!("../schema/001.sql")), (2, include_str!("../schema/002.sql")), (3, include_str!("../schema/003.sql")), (4, include_str!("../schema/004.sql"))]
     }
 
+    fn prepare(&self, tx: &Transaction, cmd: Command) -> Result<Command> {
+        let due_of = |id: &str| -> Result<Option<NaiveDate>> {
+            Ok(tx.query_row("SELECT due_on FROM obligation WHERE id=?1", params![id], |r| r.get::<_, String>(0)).optional()?.map(|d| lt_core::parse_date(&d)))
+        };
+        Ok(match cmd.parse::<HouseholdCmd>()? {
+            HouseholdCmd::CompleteObligation { id, due: None } => {
+                let due = due_of(&id)?;
+                HouseholdCmd::CompleteObligation { id, due }.into_command()
+            }
+            HouseholdCmd::SkipObligation { id, due: None } => {
+                let due = due_of(&id)?;
+                HouseholdCmd::SkipObligation { id, due }.into_command()
+            }
+            _ => cmd,
+        })
+    }
+
     fn validate(&self, cmd: &Command) -> Result<()> {
         match cmd.parse::<HouseholdCmd>()? {
             HouseholdCmd::AddAsset { name, details_json, .. } => {
@@ -145,9 +167,9 @@ impl Feature for HouseholdFeature {
             }
             HouseholdCmd::AddObligation { obligation: o } => {
                 tx.execute(
-                    "INSERT INTO obligation(id,title,kind,due_on,recurrence,amount_minor,currency,linked_asset,document_id,source_clause,anchor_day)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(id) DO NOTHING",
-                    params![o.id, o.title, o.kind, o.due_on.to_string(), o.recurrence, o.amount.map(|m| m.minor), o.amount.map(|m| m.currency.code().to_string()), o.linked_asset, o.document_id, o.source_clause, chrono::Datelike::day(&o.due_on)],
+                    "INSERT INTO obligation(id,title,kind,due_on,recurrence,amount_minor,currency,linked_asset,document_id,source_clause,anchor_day,category_id)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(id) DO NOTHING",
+                    params![o.id, o.title, o.kind, o.due_on.to_string(), o.recurrence, o.amount.map(|m| m.minor), o.amount.map(|m| m.currency.code().to_string()), o.linked_asset, o.document_id, o.source_clause, chrono::Datelike::day(&o.due_on), o.category_id],
                 )?;
             }
             HouseholdCmd::PostponeObligation { id, to } => {
@@ -164,12 +186,15 @@ impl Feature for HouseholdFeature {
                     params![id, to.to_string()],
                 )?;
             }
-            HouseholdCmd::CompleteObligation { id } | HouseholdCmd::SkipObligation { id } => {
+            HouseholdCmd::CompleteObligation { id, due: marked } | HouseholdCmd::SkipObligation { id, due: marked } => {
                 let (due, rec, anchor, orig): (String, Option<String>, Option<u32>, Option<String>) = tx
                     .query_row("SELECT due_on,recurrence,anchor_day,orig_due FROM obligation WHERE id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                     .optional()?
                     .ok_or_else(|| CoreError::NotFound(format!("obligation {id}")))?;
                 let due = lt_core::parse_date(&due);
+                if marked.is_some_and(|m| m != due) {
+                    return Ok(Outcome { message: Some("already moved on".into()), ..Default::default() });
+                }
                 // After a postpone, count from the usual date, but never land on or before the
                 // postponed one (that occurrence is the one just handled).
                 let base = orig.map(|o| lt_core::parse_date(&o)).unwrap_or(due);

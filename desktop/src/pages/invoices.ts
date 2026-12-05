@@ -9,6 +9,7 @@ let tab = "papers";
 const STATE: Record<string, [string, string]> = {
   draft: ["Draft", ""], template: ["Repeats", ""], open: ["Sent", ""], part_paid: ["Part paid", "warn"],
   paid: ["Paid", "ok"], overdue: ["Overdue", "warn"], credited: ["Credited", ""], quote: ["Quote", ""], credit: ["Credit", ""],
+  refund_due: ["Refund due", "warn"],
 };
 
 export default async function invoices(root: HTMLElement) {
@@ -39,12 +40,14 @@ export default async function invoices(root: HTMLElement) {
     return;
   }
   const docs: any[] = await call("inv_docs", { profile_id: book });
-  const owed = docs.reduce((a, x) => a + x.owed.minor, 0);
+  const owed = docs.reduce((a, x) => a + Math.max(0, x.owed.minor), 0);
+  const tax = await call("inv_tax", { profile_id: book, from: `${new Date().getFullYear()}-01-01`, to: isoToday() }).catch(() => null);
   const overdue = docs.filter((x) => x.state === "overdue").length;
   body.replaceChildren(
     h("div", { class: "grid g3", style: "margin-bottom:14px" },
       card("Owed to you", "arrowDown", h("div", { class: "stat in" }, money({ minor: owed, currency: b.currency }, { whole: true }))),
       card("Overdue", "alert", h("div", { class: `stat${overdue ? " out" : ""}` }, String(overdue))),
+      tax ? card("GST/HST charged this year", "tax", h("div", { class: "stat" }, money({ minor: tax.tax, currency: b.currency }, { whole: true })), h("div", { class: "small muted" }, "Owed to CRA, less your input tax credits")) : null,
       card("Spreadsheet", "download", h("button", { class: "btn", onclick: async () => {
         const p = await saveFile(`${b.name}-invoices-${isoToday()}.csv`, "CSV", ["csv"]);
         if (p) { const n = await call("inv_csv", { profile_id: book, path: p }); toast(`${n} saved`); }
@@ -59,7 +62,7 @@ export default async function invoices(root: HTMLElement) {
               h("td", {}, x.client),
               h("td", { class: "muted" }, x.issued_on ? shortDate(x.issued_on) : x.next_on ? `next ${shortDate(x.next_on)}` : ""),
               h("td", { class: "r" }, money(x.kind === "credit" ? { ...x.total, minor: -x.total.minor } : x.total)),
-              h("td", { class: "r" }, x.owed.minor ? money(x.owed) : ""));
+              h("td", { class: "r" }, x.owed.minor > 0 ? money(x.owed) : x.owed.minor < 0 ? h("span", { class: "out" }, `${money({ ...x.owed, minor: -x.owed.minor })} to refund`) : ""));
           })))
       : empty("No invoices yet"));
 }
@@ -68,15 +71,20 @@ async function editBook(b: any | null, done: () => void) {
   const name = h("input", { value: b?.name ?? "" }) as HTMLInputElement;
   const kind = h("select", {}, h("option", { value: "own", selected: b?.kind !== "customer" }, "My own work"), h("option", { value: "customer", selected: b?.kind === "customer" }, "A customer's business")) as HTMLSelectElement;
   const address = h("textarea", { rows: 3 }, b?.address ?? "") as HTMLTextAreaElement;
-  const taxId = h("input", { value: b?.tax_id ?? "", placeholder: "GST/HST number, optional" }) as HTMLInputElement;
+  const taxId = h("input", { value: b?.tax_id ?? "", placeholder: "123456789RT0001 (once registered)" }) as HTMLInputElement;
   const cur = h("input", { value: b?.currency ?? "CAD", maxlength: 3, style: "text-transform:uppercase" }) as HTMLInputElement;
   const prefix = h("input", { value: b?.prefix ?? "", placeholder: "optional, e.g. AK-" }) as HTMLInputElement;
+  const terms = h("input", { inputmode: "numeric", value: String(b?.terms_days ?? 30) }) as HTMLInputElement;
+  // Only one device numbers a business's papers, so two devices never use the same number.
+  const numbering = b && !b.numbered_here ? h("div", { class: "row small" }, icon("info"), h("span", { class: "grow" }, "Papers for this business are numbered on your other device."),
+    h("button", { class: "btn", onclick: async () => { await exec("invoice", { cmd: "take_numbering", profile_id: b.id }); toast("Numbered here from now on. Make sure the other device has synced first."); done(); } }, "Number here")) : null;
   await modal(b ? "Business" : "Add business", h("div", { class: "grid", style: "gap:8px" },
     h("div", { class: "grid g2" }, field("Name", name), field("Whose", kind)), field("Address", address),
-    h("div", { class: "grid g2" }, field("Tax number", taxId), field("Currency", cur)), field("Number prefix", prefix)),
+    h("div", { class: "grid g2" }, field("GST/HST Reg. No.", taxId), field("Currency", cur)), h("div", { class: "grid g2" }, field("Number prefix", prefix), field("Days to pay", terms)),
+    h("div", { class: "small muted" }, icon("info"), " Charge GST/HST only once registered; the number is printed on every invoice."), numbering),
     [{ label: "Save", primary: true, run: async () => {
       const id = b?.id ?? crypto.randomUUID();
-      await exec("invoice", { cmd: "save_profile", profile: { id, name: name.value, kind: kind.value, address: address.value || null, tax_id: taxId.value || null, currency: cur.value.toUpperCase(), prefix: prefix.value } });
+      await exec("invoice", { cmd: "save_profile", profile: { id, name: name.value, kind: kind.value, address: address.value || null, tax_id: taxId.value || null, currency: cur.value.toUpperCase(), prefix: prefix.value, terms_days: Math.max(0, Math.min(365, Number(terms.value) || 30)) } });
       book = id;
       done();
     } }]);
@@ -105,7 +113,9 @@ async function editDraft(p: any | null, kind: string, b: any, clients: any[], do
   const totalEl = h("div", { class: "small", style: "text-align:right" });
   type Row = { d: HTMLInputElement; q: HTMLInputElement; u: HTMLInputElement; t: HTMLInputElement };
   const rows: Row[] = [];
-  const read = () => rows.map((r) => ({ description: r.d.value, qty: r.q.value.trim() || "1", unit_minor: toMinor(r.u.value || "0", cur) ?? NaN, tax_bp: Math.round(Number(r.t.value || "0") * 100) }));
+  const read = () => rows.map((r) => ({ description: r.d.value, qty: r.q.value.trim() || "1", unit_minor: toMinor(r.u.value || "0", cur) ?? NaN, tax_bp: Math.round(Number(r.t.value.replace("%", "") || "0") * 100) }));
+  // Not registered for GST/HST: new lines start at 0%.
+  const defaultTax = b.tax_id ? "13" : "0";
   // Same rounding as the app: half away from zero, per line.
   const rnd = (x: number) => Math.sign(x) * Math.round(Math.abs(x));
   const update = () => {
@@ -115,10 +125,10 @@ async function editDraft(p: any | null, kind: string, b: any, clients: any[], do
   };
   const add = (l?: any) => {
     const r: Row = {
-      d: h("input", { placeholder: "What", value: l?.description ?? "", style: "flex:3" }) as HTMLInputElement,
-      q: h("input", { placeholder: "Qty", value: l?.qty ?? "1", inputmode: "decimal", style: "width:60px" }) as HTMLInputElement,
-      u: h("input", { placeholder: "Price", value: l ? (l.unit_minor / 10 ** e).toFixed(e) : "", inputmode: "decimal", style: "width:90px" }) as HTMLInputElement,
-      t: h("input", { placeholder: "Tax %", value: l ? String(l.tax_bp / 100) : "13", inputmode: "decimal", style: "width:60px" }) as HTMLInputElement,
+      d: h("input", { placeholder: "What", "aria-label": "Description", value: l?.description ?? "", style: "flex:3" }) as HTMLInputElement,
+      q: h("input", { placeholder: "Qty", "aria-label": "Quantity", value: l?.qty ?? "1", inputmode: "decimal", style: "width:60px" }) as HTMLInputElement,
+      u: h("input", { placeholder: "Price", "aria-label": "Price", value: l ? (l.unit_minor / 10 ** e).toFixed(e) : "", inputmode: "decimal", style: "width:90px" }) as HTMLInputElement,
+      t: h("input", { placeholder: "Tax %", "aria-label": "Tax percent", value: l ? String(l.tax_bp / 100) : defaultTax, inputmode: "decimal", style: "width:60px" }) as HTMLInputElement,
     };
     rows.push(r);
     const el = h("div", { style: "display:flex;gap:6px" }, r.d, r.q, r.u, r.t, h("button", { class: "btn icon ghost", "aria-label": "Remove line", onclick: () => { rows.splice(rows.indexOf(r), 1); el.remove(); update(); } }, icon("x")));
@@ -137,6 +147,7 @@ async function editDraft(p: any | null, kind: string, b: any, clients: any[], do
     [{ label: "Save draft", primary: true, run: async () => {
       const lines = read();
       if (lines.some((l) => !Number.isFinite(l.unit_minor))) { toast("Price: type a number like 85.00", true); return false; }
+      if (lines.some((l) => !Number.isFinite(l.tax_bp) || l.tax_bp < 0 || l.tax_bp > 10000)) { toast("Tax: a percent like 13 or 0", true); return false; }
       await exec("invoice", { cmd: "save_draft", draft: {
         id: p?.id ?? crypto.randomUUID(), profile_id: book, client_id: client.value, kind: p?.kind ?? kind,
         issued_on: issued.value || null, due_on: due.value || null, notes: notes.value || null, lines,
@@ -179,8 +190,24 @@ async function open(id: string, b: any, clients: any[], done: () => void) {
   } else if (p.kind === "invoice") {
     actions.push(act("Credit note", async () => { await exec("invoice", { cmd: "credit_note", invoice_id: id, new_id: crypto.randomUUID(), lines: null }); toast("Draft credit note made for the whole invoice: make it final, or delete it"); done(); }));
     if (paid < p.total) actions.push(act("Payment", async () => { await payment(p, done); }, true));
+    if (paid > p.total) actions.push(act("Refund", async () => { await refund(p, paid - p.total, done); }, true));
   }
   await modal(`${p.number ?? (p.status === "template" ? "Repeating invoice" : "Draft")}`, view, actions);
+}
+
+/* Money given back after a credit note on a paid invoice. */
+async function refund(p: any, due: number, done: () => void) {
+  const cur = p.currency;
+  const amount = h("input", { inputmode: "decimal", value: (due / 10 ** EXP_OF(cur)).toFixed(EXP_OF(cur)) }) as HTMLInputElement;
+  const on = h("input", { type: "date", value: isoToday() }) as HTMLInputElement;
+  await modal("Refund to client", h("div", { class: "grid g2" }, field("Amount", amount), field("On", on)),
+    [{ label: "Record", primary: true, run: async () => {
+      const m = toMinor(amount.value, cur);
+      if (!m || m <= 0) { toast("Enter the amount", true); return false; }
+      await exec("invoice", { cmd: "record_refund", id: crypto.randomUUID(), doc_id: p.id, paid_on: on.value, amount: { minor: m, currency: cur }, txn_id: null });
+      toast("Refund recorded");
+      done();
+    } }]);
 }
 
 async function payment(p: any, done: () => void) {

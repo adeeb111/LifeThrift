@@ -563,7 +563,7 @@ mod tests {
         let today = Local::now().date_naive();
         v.execute(CoreCmd::CreateAccount { account: Account { id: "chq".into(), name: "Chequing".into(), institution: None, kind: AccountKind::Chequing, currency: Currency::CAD, opening: cad(100000), opening_date: today - chrono::Duration::days(90) } }.into_command()).unwrap();
         for (i, (who, minor)) in [("SAMPLE CAFE", -575), ("FRESH MARKET", -6412), ("PAYROLL", 290000)].iter().enumerate() {
-            let t = NewTxn { posted_on: today, amount: cad(*minor), counterparty: Some(who.to_string()), memo: None, source_ref: Some(format!("t{i}")) };
+            let t = NewTxn { posted_on: today, amount: cad(*minor), counterparty: Some(who.to_string()), memo: None, source_ref: Some(format!("t{i}")), decided: None };
             v.execute(MoneyCmd::AddTransaction { id: format!("t{i}"), account_id: "chq".into(), txn: t, source_kind: "csv".into() }.into_command()).unwrap();
         }
         v

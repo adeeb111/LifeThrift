@@ -10,6 +10,9 @@ let q = "";
 let month = isoToday().slice(0, 7);
 
 const now = () => new Date().toISOString();
+/** The open note's save, so lock and close can flush it first. */
+export let flushNote: (() => Promise<void>) | null = null;
+window.addEventListener("beforeunload", () => { void flushNote?.(); });
 const run = (body: Record<string, unknown>) => exec("desk", { ...body });
 
 export default async function desk(root: HTMLElement) {
@@ -17,7 +20,7 @@ export default async function desk(root: HTMLElement) {
   root.append(h("header", { class: "page" }, h("h1", {}, "Notes & tasks"), h("div", { class: "spacer" }),
     h("button", { class: "btn", title: "Markdown files and a CSV, into a folder you pick", onclick: async () => {
       const dir = await pickFolder();
-      if (dir) { const n = await call("desk_export", { dir }); toast(`${n} files saved`); }
+      if (dir) { const r = await call("desk_export", { dir }); toast(`${r.files} files saved in a new folder: ${r.dir}`); }
     } }, icon("download"), "Export")));
   root.append(tabs([["notes", "Notes", "file"], ["tasks", "Tasks", "check"]], tab, (k) => { tab = k; redo(); }));
   const body = h("div", {}, busy());
@@ -73,6 +76,8 @@ function editor(host: HTMLElement, n: any | null, again: () => void) {
   text.addEventListener("input", later);
   title.addEventListener("blur", save);
   text.addEventListener("blur", save);
+  // Don't lose the last few seconds of typing on lock or close.
+  flushNote = save;
   host.replaceChildren(h("div", { class: "card", style: "display:grid;gap:8px" },
     h("div", { style: "display:flex;gap:6px;align-items:center" }, title,
       n ? h("button", { class: "btn icon ghost", title: n.pinned ? "Unpin" : "Pin", "aria-label": "Pin", onclick: async () => { await run({ cmd: "pin_note", id, pinned: !n.pinned }); again(); } }, icon("star")) : null,
@@ -139,7 +144,7 @@ function board(all: any[], again: () => void): HTMLElement {
     const cards = all.filter((t) => t.status === k);
     const col = h("section", { class: "card", style: "min-height:200px;display:grid;gap:6px;align-content:start" }, h("h3", {}, `${label} · ${cards.length}`),
       ...cards.map((t) => {
-        const c = h("div", { class: "card", draggable: "true", "data-id": t.id, style: "padding:8px;cursor:grab", onclick: () => editTask(t, null, again) },
+        const c = h("div", { class: "card click", draggable: "true", "data-id": t.id, "aria-label": `${t.title}, ${label}`, style: "padding:8px;cursor:grab", onclick: () => editTask(t, null, again) },
           h("div", {}, t.title), t.due_on ? h("div", { class: "small muted" }, shortDate(t.due_on)) : null);
         c.addEventListener("dragstart", () => { dragged = t; c.style.opacity = "0.5"; });
         c.addEventListener("dragend", () => { c.style.opacity = ""; });
@@ -188,8 +193,10 @@ async function editTask(t: any | null, due: string | null, again: () => void) {
   const title = h("input", { value: t?.title ?? "" }) as HTMLInputElement;
   const date = h("input", { type: "date", value: t?.due_on ?? due ?? "" }) as HTMLInputElement;
   const notes = h("textarea", { rows: 3 }, t?.notes ?? "") as HTMLTextAreaElement;
+  // Status here too, so the board works without dragging (keyboard, touch).
+  const status = h("select", {}, ...COLS.map(([k, l]) => h("option", { value: k, selected: (t?.status ?? "todo") === k }, l))) as HTMLSelectElement;
   const id = t?.id ?? crypto.randomUUID();
-  await modal(t ? "Task" : "New task", h("div", { class: "grid", style: "gap:8px" }, field("What", title), field("Due", date), field("Notes", notes)),
+  await modal(t ? "Task" : "New task", h("div", { class: "grid", style: "gap:8px" }, field("What", title), field("Due", date), field("Status", status), field("Notes", notes)),
     [...(t ? [{ label: "Delete", run: async () => {
         await run({ cmd: "delete_task", id });
         toast("Task deleted", false, { label: "Undo", icon: "x", run: async () => { await run({ cmd: "restore_task", id }); again(); } });
@@ -197,6 +204,7 @@ async function editTask(t: any | null, due: string | null, again: () => void) {
       } }] : []),
      { label: "Save", primary: true, run: async () => {
       await run({ cmd: "save_task", id, title: title.value, notes: notes.value || null, due_on: date.value || null, note_id: t?.note_id ?? null, at: now() });
+      if (status.value !== (t?.status ?? "todo")) await move({ id }, status.value, 0);
       again();
     } }]);
 }

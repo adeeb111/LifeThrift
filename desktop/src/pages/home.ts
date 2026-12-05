@@ -2,7 +2,7 @@
 // and what each transfer really cost once you see what arrived.
 import { call, exec } from "../api";
 import { monthBars, steps } from "../charts";
-import { card, empty, field, h, icon, modal, money, shortDate, toast, toMinor } from "../ui";
+import { card, empty, field, h, icon, modal, money, shortDate, toast, toMinor, EXP_OF } from "../ui";
 import { go } from "../main";
 
 let year = new Date().getFullYear();
@@ -69,17 +69,21 @@ export default async function home(root: HTMLElement) {
 }
 
 async function detail(t: any, redo: () => void) {
-  const got = h("input", { inputmode: "decimal", value: t.received ? String(t.received.minor / 100) : "", placeholder: "e.g. 10500" }) as HTMLInputElement;
+  const got = h("input", { inputmode: "decimal", value: t.received ? String(t.received.minor / 10 ** EXP_OF(t.received.currency)) : "", placeholder: "e.g. 10500" }) as HTMLInputElement;
   const cur = h("select", {}, ...["BDT", "INR", "PKR", "NPR", "LKR", "PHP", "USD", "EUR", "GBP"].map((c) => h("option", { value: c, selected: c === (t.received?.currency ?? "BDT") }, c))) as HTMLSelectElement;
-  const fee = h("input", { inputmode: "decimal", value: t.fee ? String(t.fee.minor / 100) : "", placeholder: "0" }) as HTMLInputElement;
+  const fee = h("input", { inputmode: "decimal", value: t.fee ? String(t.fee.minor / 10 ** EXP_OF(t.fee.currency)) : "", placeholder: "0" }) as HTMLInputElement;
   const who = h("input", { value: t.recipient ?? "", placeholder: "Optional" }) as HTMLInputElement;
+  const day = h("input", { inputmode: "decimal", value: t.day_rate ?? "", placeholder: "e.g. 88.10" }) as HTMLInputElement;
+  const separate = h("input", { type: "checkbox", checked: !!t.fee_separate }) as HTMLInputElement;
   await modal(`${t.service} · ${money(t.sent)}`, h("div", { class: "grid g2" }, field("Arrived", got), field("Currency", cur), field("Fee you paid", fee), field("To", who),
-    h("div", { class: "small muted" }, "From the service's receipt or app.")),
+    field(`Mid-market rate on ${shortDate(t.on)}`, day),
+    h("label", { style: "display:flex;gap:6px;align-items:center" }, separate, "Fee was a separate bank line"),
+    h("div", { class: "small muted", style: "grid-column:1/-1" }, icon("info"), " Rate from xe.com or Google for that day. Without it the true cost stays unknown (the Bank of Canada doesn't publish taka).")),
     [{ label: "Save", primary: true, run: async () => {
       const r = toMinor(got.value, cur.value);
       if (!r) { toast("Enter what arrived", true); return false; }
       try {
-        await exec("money", { cmd: "set_remit_detail", txn_id: t.txn_id, received: { minor: r, currency: cur.value }, fee: fee.value.trim() ? { minor: toMinor(fee.value) ?? 0, currency: t.sent.currency } : null, recipient: who.value.trim() || null });
+        await exec("money", { cmd: "set_remit_detail", txn_id: t.txn_id, received: { minor: r, currency: cur.value }, fee: fee.value.trim() ? { minor: toMinor(fee.value, t.sent.currency) ?? 0, currency: t.sent.currency } : null, recipient: who.value.trim() || null, ref_rate: day.value.trim() || null, fee_separate: separate.checked });
         redo();
       } catch (e) { toast(String(e), true); return false; }
     } }]);

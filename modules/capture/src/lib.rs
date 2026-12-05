@@ -171,7 +171,7 @@ impl Feature for CaptureFeature {
 
     fn apply(&self, tx: &Transaction, cmd: &Command) -> Result<Outcome> {
         let mut out = Outcome::default();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = lt_core::event_time();
         match cmd.parse::<CaptureCmd>()? {
             CaptureCmd::StoreDocument { id, kind, file_name, mime, bytes, sha256 } => {
                 let existing: Option<String> = tx.query_row("SELECT id FROM document WHERE sha256=?1", params![sha256], |r| r.get(0)).optional()?;
@@ -251,7 +251,12 @@ impl Feature for CaptureFeature {
                             tx.execute("UPDATE txn SET status='void' WHERE id=?1", params![right_id])?;
                         }
                         ("transfer", "txn") => {
-                            tx.execute("UPDATE txn SET transfer_group=?1 WHERE id IN (?2,?3)", params![lt_core::new_id(), left_id, right_id])?;
+                            if !lt_core::replaying() && (lt_money::is_split(tx, &left_id)? || lt_money::is_split(tx, &right_id)?) {
+                                return bad("a split line can't be a transfer: undo the split first");
+                            }
+                            tx.execute("DELETE FROM txn_split WHERE txn_id IN (?1,?2)", params![left_id, right_id])?;
+                            // Same group id on every device.
+                            tx.execute("UPDATE txn SET transfer_group=?1 WHERE id IN (?2,?3)", params![format!("tg-{left_id}-{right_id}"), left_id, right_id])?;
                         }
                         _ => return bad("unknown match kind"),
                     }
