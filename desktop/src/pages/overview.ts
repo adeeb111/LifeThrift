@@ -3,8 +3,9 @@
 //   2. What needs me?               (one merged list, top 5)
 //   3. Am I on track long-term?     (net worth, retirement, tax)
 // Everything else lives on its own page.
-import { call } from "../api";
-import { busy, empty, h, icon, modal, money } from "../ui";
+import { call, exec } from "../api";
+import { busy, empty, h, icon, modal, money, toast } from "../ui";
+import { refreshNav } from "../main";
 import { paceChart, ring, waterfall } from "../charts";
 import { go } from "../main";
 import { showSource } from "../source";
@@ -28,12 +29,56 @@ export default async function overview(root: HTMLElement) {
     safe(call("nw_change")), safe(call("retirement")), safe(call("tax_year")),
   ]);
   root.lastElementChild!.remove();
+  const usage = await safe(call("usage_get"));
+  if (usage && !usage.usage) {
+    const on = new Set(((await safe(call<any[]>("features"))) ?? []).filter((f) => f.enabled).map((f) => f.key));
+    root.append(askUsage(on, () => { root.replaceChildren(); overview(root); }));
+  }
   root.append(
     section("This month"), month(p, buf),
     h("div", { class: "grid g2 ov-low" },
       h("div", {}, section("Needs you"), needs(b, found, health, cov)),
       h("div", {}, section("Long term"), longTerm(b, nw, ret, tax))),
   );
+}
+
+/* Asked once (IDEA-001): what you'll use LifeThrift for. Pages you didn't pick hide; your data stays. */
+const USES: [string, string, string, string | null][] = [
+  ["spending", "Spending", "wallet", null],
+  ["receipts", "Receipts", "receipt", "capture"],
+  ["bills", "Bills & dates", "calendar", "household"],
+  ["investing", "Investing", "trending-up", "invest"],
+  ["tax", "Tax", "tax", "tax"],
+  ["planning", "Planning ahead", "plan", "plan"],
+  ["invoices", "Invoices", "file", "invoice"],
+  ["notes", "Notes & tasks", "list", "desk"],
+];
+function askUsage(on: Set<string>, done: () => void): HTMLElement {
+  // Start from what's switched on now, so answering never hides something already in use by surprise.
+  const picked = new Set(USES.filter(([, , , mod]) => !mod || on.has(mod)).map(([k]) => k));
+  const chips = USES.map(([k, label, ic]) => {
+    const b = h("button", { class: `btn${picked.has(k) ? " primary" : ""}`, "aria-pressed": String(picked.has(k)) }, icon(ic), label) as HTMLButtonElement;
+    b.addEventListener("click", () => {
+      picked.has(k) ? picked.delete(k) : picked.add(k);
+      b.classList.toggle("primary", picked.has(k));
+      b.setAttribute("aria-pressed", String(picked.has(k)));
+    });
+    return b;
+  });
+  return h("section", { class: "card", style: "margin-bottom:14px" },
+    h("div", { class: "row" }, icon("help"), h("b", { class: "grow" }, "What will you use LifeThrift for?")),
+    h("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin:8px 0" }, ...chips),
+    h("div", { style: "display:flex;gap:8px;align-items:center" },
+      h("button", { class: "btn primary", onclick: async () => {
+        try {
+          for (const [k, , , mod] of USES) if (mod) await exec("core", { cmd: "set_module", module: mod, enabled: picked.has(k) });
+          await call("usage_set", { usage: [...picked] });
+          await refreshNav();
+          toast("Set. Change it any time in Vault → Modules.");
+          done();
+        } catch (e) { toast(String(e), true); }
+      } }, "Done"),
+      h("span", { class: "small muted" }, "Hidden pages keep their data.")));
 }
 
 const box = (...kids: (Node | string | null | false)[]) => h("section", { class: "card" }, ...kids);

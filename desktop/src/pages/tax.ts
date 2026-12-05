@@ -6,6 +6,7 @@ import { busy, card, empty, field, h, icon, isoToday, modal, money, shortDate, t
 import { go } from "../main";
 
 let tab = "refund";
+let year: number | null = null; // null = the year you're filing for now
 const C = (minor: number) => ({ minor, currency: "CAD" });
 const $ = (minor: number) => money(C(minor), { whole: true });
 const explain = (ic: string, text: string) => h("div", { class: "explain" }, icon(ic), text);
@@ -13,15 +14,20 @@ const explain = (ic: string, text: string) => h("div", { class: "explain" }, ico
 export default async function tax(root: HTMLElement) {
   const body = h("div", {});
   const redo = () => { root.replaceChildren(); tax(root); };
-  root.append(h("header", { class: "page" }, h("h1", {}, "Tax"), h("span", { class: "tag" }, "Canada · Ontario")),
+  const now = new Date().getFullYear();
+  const pick = h("select", { "aria-label": "Tax year" }, ...[now - 1, now].map((y) => h("option", { value: String(y), selected: y === (year ?? (new Date().getMonth() <= 3 ? now - 1 : now)) }, String(y)))) as HTMLSelectElement;
+  pick.addEventListener("change", () => { year = Number(pick.value); redo(); });
+  root.append(h("header", { class: "page" }, h("h1", {}, "Tax"), h("span", { class: "tag" }, "Canada · Ontario"), h("div", { class: "spacer" }), pick),
     tabs([["refund", "Refund", "tax"], ["room", "TFSA · RRSP · FHSA", "piggy"], ["slips", "Slips", "list"]], tab, (k) => { tab = k; redo(); }), body);
   body.append(busy());
   try {
-    const d = await call("tax_year");
+    const d = await call("tax_year", year ? { year } : {});
     // Filed already (from the tax software's confirmation email): say so up top.
     const filed = d.filed ? h("div", { class: "note", style: "margin-bottom:12px" }, icon("check"), `${d.year.year} return filed ${d.filed.on}`) : null;
     body.replaceChildren(...(filed ? [filed] : []),tab === "refund" ? refund(d, redo) : tab === "room" ? await room(d, redo) : slips(d, redo));
-    body.append(h("div", { class: "small muted", style: "margin-top:12px" }, `Estimate from ${d.year.estimate.tables_year} CRA and Ontario numbers. Not tax advice; your return decides.`));
+    body.append(d.year.estimate.year_supported
+      ? h("div", { class: "small muted", style: "margin-top:12px" }, `Estimate from ${d.year.estimate.tables_year} CRA and Ontario numbers. Not tax advice; your return decides.`)
+      : h("div", { class: "note warn", style: "margin-top:12px" }, icon("alert"), `No published numbers for ${d.year.year} in LifeThrift yet (2025 and 2026 only), so no estimate.`));
   } catch (e) { body.replaceChildren(h("div", { class: "note warn" }, icon("alert"), String(e))); }
 }
 

@@ -16,6 +16,8 @@ import tax from "./pages/tax";
 import inputs from "./pages/inputs";
 import home from "./pages/home";
 import vault from "./pages/vault";
+import invoices from "./pages/invoices";
+import desk from "./pages/desk";
 import { startIntake } from "./intake";
 
 export type Page = { key: string; label: string; icon: string; group: Group; module?: string; render: (root: HTMLElement) => Promise<void> };
@@ -25,10 +27,12 @@ type Group = "Today" | "Money" | "Future" | "Setup";
 const PAGES: Page[] = [
   { key: "overview", label: "Overview", icon: "home", group: "Today", render: overview },
   { key: "capture", label: "Add files", icon: "scan", group: "Today", module: "capture", render: capture },
+  { key: "desk", label: "Notes & tasks", icon: "list", group: "Today", module: "desk", render: desk },
   { key: "spending", label: "Spending", icon: "chart", group: "Money", module: "money", render: spending },
   { key: "money", label: "Accounts & bills", icon: "wallet", group: "Money", module: "money", render: money },
   { key: "groceries", label: "Groceries", icon: "cart", group: "Money", module: "household", render: groceries },
   { key: "home", label: "Sent home", icon: "heart", group: "Money", module: "money", render: home },
+  { key: "invoices", label: "Invoices", icon: "file", group: "Money", module: "invoice", render: invoices },
   { key: "invest", label: "Investments", icon: "trending-up", group: "Future", module: "invest", render: invest },
   { key: "tax", label: "Tax", icon: "tax", group: "Future", module: "tax", render: tax },
   { key: "plan", label: "Retirement", icon: "plan", group: "Future", render: plan },

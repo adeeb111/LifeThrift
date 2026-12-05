@@ -171,7 +171,7 @@ fn eval(v: &Vault, spec: &RuleSpec, today: NaiveDate, now: DateTime<Utc>) -> Res
             let prev_start = NaiveDate::from_ymd_opt(prev_end.year(), prev_end.month(), 1).unwrap_or(prev_end);
             let sum = |f: NaiveDate, t: NaiveDate| -> Result<i64> {
                 Ok(v.conn().query_row(
-                    "SELECT COALESCE(SUM(-amount_minor),0) FROM txn WHERE category_id=?1 AND status!='void' AND transfer_group IS NULL AND posted_on BETWEEN ?2 AND ?3",
+                    "SELECT COALESCE(SUM(-amount_minor),0) FROM txn_line WHERE category_id=?1 AND status!='void' AND transfer_group IS NULL AND posted_on BETWEEN ?2 AND ?3",
                     params![category_id, f.to_string(), t.to_string()],
                     |r| r.get(0),
                 )?)

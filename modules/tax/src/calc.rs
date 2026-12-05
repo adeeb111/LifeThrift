@@ -2,9 +2,21 @@
 //! listed so the person can follow it against their own return. Other
 //! provinces come later; until then the result says it's federal-only.
 //!
-//! Sources (checked 2026-12-02): CRA indexation table and Finance Canada
-//! (federal 2026 brackets, BPA, employment, medical); Ontario 2026 budget
-//! tables (brackets, BPA, surtax, tax reduction, LIFT, health premium).
+//! Only tax years with published numbers are worked out (2025 and 2026);
+//! any other year is refused (`year_supported: false`, no figures).
+//!
+//! Sources (checked 2026-12-05):
+//! - CRA, "Indexation adjustment for personal income tax and benefit amounts"
+//!   (canada.ca): 2025 and 2026 federal brackets, BPA min/max, Canada employment
+//!   amount, medical expense 3% ceiling.
+//! - Finance Canada: lowest rate 15% -> 14% from July 1, 2025, so 14.5% for 2025
+//!   (brackets and non-refundable credits) and 14% from 2026.
+//! - Ontario Ministry of Finance, Taxation Transparency Report 2025 (budget.ontario.ca):
+//!   2025 BPA 12,747, tax reduction 294, LIFT 875 / 32,500 at 5%, medical 2,885.
+//! - Ontario 2025 brackets 52,886 / 105,775 / 150,000 / 220,000 and surtax 5,710 / 7,307:
+//!   CRA Form ON428 (2025), as tabulated by KPMG and Raymond Chabot Grant Thornton.
+//! - 2026 figures: CRA indexation table above; Ontario 2026 budget tables.
+//! Not tax advice. The 2025 federal "top-up" credit is not modelled.
 
 use serde::{Deserialize, Serialize};
 
@@ -48,8 +60,10 @@ pub struct Line {
 #[derive(Debug, Clone, Serialize)]
 pub struct ReturnResult {
     pub year: i32,
-    /// Numbers for this year weren't published when we built this; using `tables_year`.
+    /// The year whose tables were used (same as `year` when supported, else 0).
     pub tables_year: i32,
+    /// False: LifeThrift has no published numbers for this year, so nothing was worked out.
+    pub year_supported: bool,
     pub province_supported: bool,
     pub total_income: i64,
     pub net_income: i64,
@@ -68,6 +82,8 @@ pub struct ReturnResult {
 }
 
 struct Fed {
+    /// Rate for non-refundable credits (the lowest bracket rate), basis points.
+    credit_bp: i64,
     brackets: [(i64, i64); 5],
     bpa_max: i64,
     bpa_min: i64,
@@ -87,28 +103,58 @@ struct On {
 
 const D: i64 = 100; // dollars -> cents
 
-fn fed(_year: i32) -> Fed {
-    Fed {
-        brackets: [(58_523 * D, 1400), (117_045 * D, 2050), (181_440 * D, 2600), (258_482 * D, 2900), (i64::MAX, 3300)],
-        bpa_max: 16_452 * D,
-        bpa_min: 14_829 * D,
-        employment_amount: 1_501 * D,
-        medical_floor: 2_890 * D,
-        home_buyers: 10_000 * D,
-    }
-}
-fn on(_year: i32) -> On {
-    On {
-        brackets: [(53_891 * D, 505), (107_785 * D, 915), (150_000 * D, 1116), (220_000 * D, 1216), (i64::MAX, 1316)],
-        bpa: 12_989 * D,
-        medical_floor: 2_940 * D,
-        surtax: [(5_818 * D, 2000), (7_446 * D, 3600)],
-        reduction_basic: 300 * D,
-        lift_max: 875 * D,
-        lift_threshold: 32_500 * D,
-    }
-}
+/// Tax years with published numbers. Anything else is refused.
+pub const SUPPORTED_YEARS: [i32; 2] = [2025, 2026];
 pub const TABLES_YEAR: i32 = 2026;
+
+pub fn year_supported(year: i32) -> bool {
+    SUPPORTED_YEARS.contains(&year)
+}
+
+fn fed(year: i32) -> Fed {
+    match year {
+        2025 => Fed {
+            credit_bp: 1450,
+            brackets: [(57_375 * D, 1450), (114_750 * D, 2050), (177_882 * D, 2600), (253_414 * D, 2900), (i64::MAX, 3300)],
+            bpa_max: 16_129 * D,
+            bpa_min: 14_538 * D,
+            employment_amount: 1_471 * D,
+            medical_floor: 2_834 * D,
+            home_buyers: 10_000 * D,
+        },
+        _ => Fed {
+            credit_bp: 1400,
+            brackets: [(58_523 * D, 1400), (117_045 * D, 2050), (181_440 * D, 2600), (258_482 * D, 2900), (i64::MAX, 3300)],
+            bpa_max: 16_452 * D,
+            bpa_min: 14_829 * D,
+            employment_amount: 1_501 * D,
+            medical_floor: 2_890 * D,
+            home_buyers: 10_000 * D,
+        },
+    }
+}
+fn on(year: i32) -> On {
+    match year {
+        2025 => On {
+            brackets: [(52_886 * D, 505), (105_775 * D, 915), (150_000 * D, 1116), (220_000 * D, 1216), (i64::MAX, 1316)],
+            bpa: 12_747 * D,
+            medical_floor: 2_885 * D,
+            surtax: [(5_710 * D, 2000), (7_307 * D, 3600)],
+            reduction_basic: 294 * D,
+            lift_max: 875 * D,
+            lift_threshold: 32_500 * D,
+        },
+        _ => On {
+            brackets: [(53_891 * D, 505), (107_785 * D, 915), (150_000 * D, 1116), (220_000 * D, 1216), (i64::MAX, 1316)],
+            bpa: 12_989 * D,
+            medical_floor: 2_940 * D,
+            surtax: [(5_818 * D, 2000), (7_446 * D, 3600)],
+            reduction_basic: 300 * D,
+            lift_max: 875 * D,
+            lift_threshold: 32_500 * D,
+        },
+    }
+}
 
 fn pct(x: i64, bp: i64) -> i64 {
     ((x as i128 * bp as i128 + 5_000) / 10_000) as i64
@@ -177,6 +223,13 @@ pub fn estimate(i: &ReturnInput) -> ReturnResult {
 }
 
 fn run(i: &ReturnInput) -> ReturnResult {
+    if !year_supported(i.year) {
+        return ReturnResult {
+            year: i.year, tables_year: 0, year_supported: false, province_supported: false,
+            total_income: 0, net_income: 0, taxable_income: 0, federal_tax: 0, provincial_tax: 0, health_premium: 0,
+            total_tax: 0, paid: i.tax_paid, refund: 0, marginal_bp: 0, average_bp: 0, lines: vec![],
+        };
+    }
     let mut lines = vec![];
     let mut line = |l: &str, a: i64| {
         if a != 0 {
@@ -224,11 +277,11 @@ fn run(i: &ReturnInput) -> ReturnResult {
     let medical = (i.medical - pct(net, 300).min(f.medical_floor)).max(0);
     let emp = f.employment_amount.min(i.employment);
     let hb = if i.first_home { f.home_buyers } else { 0 };
-    let nr = pct(bpa + cpp_base + i.ei + emp + medical + hb, 1400);
+    let nr = pct(bpa + cpp_base + i.ei + emp + medical + hb, f.credit_bp);
     let don_low = i.donations.min(200 * D);
     let don_high = i.donations - don_low;
     let top_part = don_high.min((taxable - hi).max(0));
-    let don_credit = pct(don_low, 1400) + pct(top_part, 3300) + pct(don_high - top_part, 2900);
+    let don_credit = pct(don_low, f.credit_bp) + pct(top_part, 3300) + pct(don_high - top_part, 2900);
     let fed_dtc = pct(el_gross, 1502) + pct(ot_gross, 903);
     let fed_tax = (bracket_tax(taxable, &f.brackets) - nr - don_credit - fed_dtc).max(0);
 
@@ -252,7 +305,8 @@ fn run(i: &ReturnInput) -> ReturnResult {
     let total = fed_tax + prov + hp;
     ReturnResult {
         year: i.year,
-        tables_year: TABLES_YEAR,
+        tables_year: i.year,
+        year_supported: true,
         province_supported: ontario,
         total_income,
         net_income: net,
@@ -284,6 +338,46 @@ mod tests {
         // Marginal around 29.65% (20.5 + 9.15) for this income.
         assert!((2900..=3100).contains(&r.marginal_bp), "{}", r.marginal_bp);
     }
+    // ---- 2025, checked against published figures (see sources at the top) ----
+
+    #[test]
+    fn federal_2025_bracket_tax_matches_published_table() {
+        let b = fed(2025).brackets;
+        // PwC / MoneySense: tax at the top of each bracket.
+        assert_eq!(bracket_tax(57_375 * D, &b), 8_319_38);
+        assert_eq!((bracket_tax(114_750 * D, &b) + 50) / D, 20_081);
+        assert_eq!((bracket_tax(177_882 * D, &b) + 50) / D, 36_496);
+    }
+
+    #[test]
+    fn ontario_2025_bracket_and_surtax_start() {
+        let o = on(2025);
+        // RCGT: $2,671 on the first $52,886.
+        assert_eq!((bracket_tax(52_886 * D, &o.brackets) + 50) / D, 2_671);
+        // Sun Life / TaxTips: with only the basic personal amount, surtax starts at $93,132.
+        let basic = |inc: i64| bracket_tax(inc * D, &o.brackets) - pct(o.bpa, 505);
+        assert!((basic(93_132) - o.surtax[0].0).abs() <= D, "{}", basic(93_132));
+    }
+
+    #[test]
+    fn combined_2025_marginal_rates_match_published_table() {
+        // RCGT Ontario 2025 marginal rates on ordinary income: 29.65% from $57,376 to $93,137,
+        // 31.48% from $93,138 to $105,775 (surtax).
+        let at = |inc: i64| estimate(&ReturnInput { year: 2025, province: "ON".into(), other_income: inc * D, ..Default::default() }).marginal_bp;
+        assert!((2964..=2966).contains(&at(80_000)), "{}", at(80_000));
+        assert!((3147..=3149).contains(&at(100_000)), "{}", at(100_000));
+    }
+
+    #[test]
+    fn unsupported_years_are_refused() {
+        for y in [2024, 2027] {
+            let r = estimate(&ReturnInput { year: y, province: "ON".into(), employment: 60_000 * D, ..Default::default() });
+            assert!(!r.year_supported);
+            assert_eq!((r.total_tax, r.tables_year), (0, 0));
+        }
+        assert!(estimate(&ReturnInput { year: 2025, employment: 60_000 * D, ..Default::default() }).year_supported);
+    }
+
     #[test]
     fn rrsp_lowers_tax_by_marginal_rate() {
         let base = ReturnInput { year: 2026, province: "ON".into(), employment: 90_000 * D, ..Default::default() };

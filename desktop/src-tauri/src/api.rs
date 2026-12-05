@@ -227,7 +227,11 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             return Ok(json!(true));
         }
         "lock" => {
-            *state.session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let mut g = state.session.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = g.as_ref() {
+                session::save_anchor(s);
+            }
+            *g = None;
             return Ok(json!(true));
         }
         _ => {}
@@ -246,6 +250,39 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
 
     let mut guard = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let sess = guard.as_mut().ok_or("locked")?;
+    // Tamper-evident history (IDEA-011).
+    match method.as_str() {
+        "audit" => {
+            let c = sess.vault.check_audit().map_err(s)?;
+            return Ok(json!({ "count": c.count, "ok": c.broken_at.is_none() && sess.audit_warning.is_none(), "warning": sess.audit_warning }));
+        }
+        // Online services (IDEA-014): every place the app can reach, each with a switch.
+        "online_get" => {
+            use lt_quotes::online::{self, Service};
+            return Ok(json!({
+                "services": Service::ALL.iter().map(|x| json!({ "key": x.key(), "label": x.label(), "sends": x.sends(), "hosts": x.hosts(), "on": online::is_on(*x) })).collect::<Vec<_>>(),
+                "sent_this_session": online::sent(),
+                "phone_folder": "No network: a file in a folder you pick. Your cloud app syncs it.",
+            }));
+        }
+        "online_set" => {
+            let key = args["key"].as_str().ok_or("key")?;
+            let on = args["on"].as_bool().ok_or("on")?;
+            let svc = lt_quotes::online::Service::from_key(key).ok_or("unknown service")?;
+            lt_quotes::online::set(svc, on);
+            let mut saved: serde_json::Map<String, Value> = sess.vault.meta_get("online_services").ok().flatten().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default();
+            saved.insert(key.into(), json!(on));
+            sess.vault.meta_set("online_services", &Value::Object(saved).to_string()).map_err(s)?;
+            return Ok(json!(true));
+        }
+        // The person has seen the warning: start a new saved head from here.
+        "audit_accept" => {
+            sess.audit_warning = None;
+            session::save_anchor(sess);
+            return Ok(json!(true));
+        }
+        _ => {}
+    }
     let v = &mut sess.vault;
     let t = today();
 
@@ -345,7 +382,30 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         }
         "net_worth" => to_json(lt_insights::net_worth(v, date(&args, "as_of", t), currency(&args), &rates(v)).map_err(s)?),
         "forecast" => to_json(lt_insights::cash_forecast(v, t, args["days"].as_i64().unwrap_or(60).clamp(1, 366), currency(&args)).map_err(s)?),
+        // Scheduled entries (IDEA-009): the bill happened. Record it in an account and move to the next date.
+        // The line's id comes from the bill and its date, so pressing twice can't record it twice.
+        "bill_enter" => {
+            let id = text(&args, "id")?;
+            let (title, due): (String, String) = v
+                .conn()
+                .query_row("SELECT title, due_on FROM obligation WHERE id=?1 AND done=0", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|_| "that reminder is gone or done".to_string())?;
+            let amount: Money = serde_json::from_value(arg(&args, "amount")?.clone()).map_err(s)?;
+            if amount.minor <= 0 {
+                return Err("enter what you paid".into());
+            }
+            let txn = lt_money::NewTxn { posted_on: date(&args, "on", t), amount: Money::from_minor(-amount.minor, amount.currency), counterparty: Some(title), memo: None, source_ref: Some(format!("schedule:{id}:{due}")) };
+            let out = v
+                .execute(lt_money::MoneyCmd::AddTransaction { id: format!("sched-{id}-{due}"), account_id: text(&args, "account_id")?.into(), txn, source_kind: "schedule".into() }.into_command())
+                .map_err(s)?;
+            v.execute(lt_household::HouseholdCmd::CompleteObligation { id: id.into() }.into_command()).map_err(s)?;
+            // Already there (the bank file brought the same line): nothing new recorded, bill still moves on.
+            Ok(json!({ "entered": out.inserted == 1 }))
+        }
         "fx_refresh" => {
+            if !lt_quotes::online::is_on(lt_quotes::online::Service::ExchangeRates) {
+                return Err("Exchange rates are turned off in Vault → Online services".into());
+            }
             drop(guard);
             let mut got = vec![];
             for c in ["USD", "EUR", "GBP", "BDT", "INR", "JPY", "CNY", "MXN"] {
@@ -372,7 +432,83 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             if !v.enabled(lt_money::KEY).map_err(s)? {
                 return Ok(json!([]));
             }
-            to_json(lt_money::account_balances(v, t).map_err(s)?)
+            let mut list = serde_json::to_value(lt_money::account_balances(v, t).map_err(s)?).map_err(s)?;
+            // Reconciled and locked through this day (IDEA-008).
+            if let Some(arr) = list.as_array_mut() {
+                for a in arr {
+                    let id = a["id"].as_str().unwrap_or("").to_string();
+                    a["locked_through"] = json!(v.conn().query_row("SELECT through FROM period_lock WHERE account_id=?1", [id], |r| r.get::<_, String>(0)).ok());
+                }
+            }
+            Ok(list)
+        }
+        // Rules (IDEA-007): yours in order, the merchant names it learned, and recent runs to undo.
+        "txn_rules" => {
+            let learned: Vec<Value> = {
+                let mut st = v.conn().prepare("SELECT m.pattern, m.name, c.name FROM merchant_alias m LEFT JOIN category c ON c.id=m.category_id ORDER BY m.name").map_err(s)?;
+                let rows = st.query_map([], |r| Ok(json!({ "pattern": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "category": r.get::<_, Option<String>>(2)? }))).map_err(s)?.filter_map(|r| r.ok()).collect();
+                rows
+            };
+            Ok(json!({ "rules": lt_money::rules::all(v).map_err(s)?, "learned": learned, "runs": lt_money::rules::runs(v).map_err(s)? }))
+        }
+        "rule_preview" => {
+            let rule: lt_money::rules::Rule = serde_json::from_value(arg(&args, "rule")?.clone()).map_err(s)?;
+            rule.check()?;
+            let hits = lt_money::rules::preview(v, &rule, args["only_unset"] == true).map_err(s)?;
+            Ok(json!({ "count": hits.len(), "sample": hits.into_iter().take(12).collect::<Vec<_>>() }))
+        }
+        // ---------- notes and tasks (IDEA-003, 012, 013)
+        "desk_notes" => to_json(lt_desk::notes(v, args["q"].as_str().unwrap_or("")).map_err(s)?),
+        "desk_versions" => to_json(lt_desk::versions(v, text(&args, "id")?).map_err(s)?),
+        "desk_tasks" => to_json(lt_desk::tasks(v).map_err(s)?),
+        "desk_export" => Ok(json!(lt_desk::export(v, std::path::Path::new(text(&args, "dir")?)).map_err(s)?)),
+        // ---------- invoices (IDEA-002)
+        "inv_books" => {
+            let c = v.conn();
+            let mut st = c.prepare("SELECT id,name,kind,address,tax_id,currency,prefix FROM inv_profile ORDER BY kind DESC, name").map_err(s)?;
+            let books: Vec<Value> = st
+                .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "address": r.get::<_, Option<String>>(3)?, "tax_id": r.get::<_, Option<String>>(4)?, "currency": r.get::<_, String>(5)?, "prefix": r.get::<_, String>(6)? })))
+                .map_err(s)?
+                .filter_map(|r| r.ok())
+                .collect();
+            let mut st = c.prepare("SELECT id,profile_id,name,email,address FROM inv_client WHERE archived=0 ORDER BY name").map_err(s)?;
+            let clients: Vec<Value> = st
+                .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "profile_id": r.get::<_, String>(1)?, "name": r.get::<_, String>(2)?, "email": r.get::<_, Option<String>>(3)?, "address": r.get::<_, Option<String>>(4)? })))
+                .map_err(s)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(json!({ "books": books, "clients": clients }))
+        }
+        "inv_docs" => {
+            // Repeating invoices due by today become drafts first (only when one is due, so nothing is logged otherwise).
+            let due: bool = v.conn().query_row("SELECT EXISTS(SELECT 1 FROM inv_doc WHERE status='template' AND next_on<=?1)", [t.to_string()], |r| r.get(0)).unwrap_or(false);
+            if due {
+                v.execute(lt_invoice::InvoiceCmd::MakeRecurringDrafts { today: t }.into_command()).map_err(s)?;
+            }
+            to_json(lt_invoice::docs(v, args["profile_id"].as_str(), t).map_err(s)?)
+        }
+        // Works out the number first so the event carries it (same number on every device).
+        "inv_finalize" => {
+            let id = text(&args, "id")?;
+            let number = lt_invoice::next_number(v, id).map_err(s)?;
+            to_json(v.execute(lt_invoice::InvoiceCmd::Finalize { id: id.into(), on: date(&args, "on", t), number: Some(number) }.into_command()).map_err(s)?)
+        }
+        "inv_paper" => lt_invoice::paper(v, text(&args, "id")?).map_err(s),
+        "inv_candidates" => to_json(lt_invoice::payment_candidates(v, text(&args, "id")?).map_err(s)?),
+        "inv_pdf" => {
+            let bytes = lt_invoice::pdf::render(&lt_invoice::paper(v, text(&args, "id")?).map_err(s)?);
+            std::fs::write(text(&args, "path")?, bytes).map_err(s)?;
+            Ok(json!(true))
+        }
+        "inv_csv" => Ok(json!(lt_invoice::export_csv(v, text(&args, "profile_id")?, std::path::Path::new(text(&args, "path")?)).map_err(s)?)),
+        "goals" => to_json(lt_money::goals::all(v, t).map_err(s)?),
+        "available" => to_json(lt_money::goals::available(v, t, currency(&args)).map_err(s)?),
+        // What the person said they use LifeThrift for (IDEA-001). Asked once; changeable in Vault → Modules.
+        "usage_get" => Ok(json!({ "usage": v.meta_get("usage").map_err(s)?.and_then(|x| serde_json::from_str::<Value>(&x).ok()) })),
+        "usage_set" => {
+            let picked: Vec<String> = serde_json::from_value(arg(&args, "usage")?.clone()).map_err(s)?;
+            v.execute(lt_core::CoreCmd::SetUsage { usage: picked }.into_command()).map_err(s)?;
+            Ok(json!(true))
         }
         "categories" => {
             let mut st = v.conn().prepare("SELECT id,name,kind FROM category ORDER BY kind, name").map_err(s)?;
@@ -387,7 +523,10 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             let mut st = v
                 .conn()
                 .prepare(
-                    "SELECT t.id,t.account_id,a.name,t.posted_on,t.amount_minor,t.currency,t.counterparty,t.memo,t.category_id,c.name,t.status,t.transfer_group IS NOT NULL,t.refund_of IS NOT NULL,pp.name
+                    "SELECT t.id,t.account_id,a.name,t.posted_on,t.amount_minor,t.currency,t.counterparty,t.memo,t.category_id,c.name,t.status,t.transfer_group IS NOT NULL,t.refund_of IS NOT NULL,pp.name,
+                       (SELECT json_group_array(json_object('category_id',s.category_id,'category',sc.name,'amount',s.amount_minor,'memo',s.memo))
+                          FROM (SELECT * FROM txn_split WHERE txn_id=t.id ORDER BY seq) s LEFT JOIN category sc ON sc.id=s.category_id),
+                       COALESCE(t.posted_on <= (SELECT through FROM period_lock WHERE account_id=t.account_id), 0)
                      FROM txn t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id LEFT JOIN txn_party pp ON pp.txn_id=t.id
                      WHERE t.posted_on BETWEEN ?1 AND ?2 AND (?3='' OR t.account_id=?3) AND LOWER(COALESCE(t.counterparty,'')||' '||COALESCE(t.memo,'')||' '||COALESCE(pp.name,'')) LIKE ?4
                      ORDER BY t.posted_on DESC, t.created_at DESC LIMIT 2000",
@@ -404,6 +543,9 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                         "category_id": r.get::<_, Option<String>>(8)?, "category": r.get::<_, Option<String>>(9)?,
                         "status": r.get::<_, String>(10)?, "transfer": r.get::<_, bool>(11)?, "refund": r.get::<_, bool>(12)?,
                         "who": r.get::<_, Option<String>>(13)?,
+                        // Split parts (IDEA-006); amounts in minor units of the line's currency.
+                        "parts": serde_json::from_str::<Value>(&r.get::<_, String>(14)?).unwrap_or(json!([])),
+                        "locked": r.get::<_, bool>(15)?,
                     }))
                 })
                 .map_err(s)?
@@ -1242,7 +1384,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 .conn()
                 .prepare(
                     "SELECT t.posted_on,a.name,COALESCE(t.counterparty,''),COALESCE(t.memo,''),COALESCE(c.name,''),t.amount_minor,t.currency,t.status,t.transfer_group IS NOT NULL
-                     FROM txn t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id WHERE t.posted_on BETWEEN ?1 AND ?2 AND (?3 OR t.status!='void') ORDER BY t.posted_on",
+                     FROM txn_line t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id WHERE t.posted_on BETWEEN ?1 AND ?2 AND (?3 OR t.status!='void') ORDER BY t.posted_on, t.id, t.part",
                 )
                 .map_err(s)?;
             // Removed lines are left out unless asked for, so summing the amount column gives the real total.

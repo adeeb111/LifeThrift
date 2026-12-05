@@ -38,6 +38,10 @@ pub enum HouseholdCmd {
     AddValuation { id: Id, asset_id: Id, valued_on: NaiveDate, value: Money, source: String },
     AddObligation { obligation: Obligation },
     CompleteObligation { id: Id },
+    /// Scheduled entries (IDEA-009): this one won't happen; move to the next date.
+    SkipObligation { id: Id },
+    /// Later this time only. The next one goes back to its usual day.
+    PostponeObligation { id: Id, to: NaiveDate },
     RemoveObligation { id: Id },
     /// Rename an item everywhere (past receipts too) and remember it for new receipts.
     RenameItem { from: String, to: String },
@@ -99,7 +103,7 @@ impl Feature for HouseholdFeature {
         &["capture"]
     }
     fn migrations(&self) -> &'static [(u32, &'static str)] {
-        &[(1, include_str!("../schema/001.sql")), (2, include_str!("../schema/002.sql")), (3, include_str!("../schema/003.sql"))]
+        &[(1, include_str!("../schema/001.sql")), (2, include_str!("../schema/002.sql")), (3, include_str!("../schema/003.sql")), (4, include_str!("../schema/004.sql"))]
     }
 
     fn validate(&self, cmd: &Command) -> Result<()> {
@@ -146,16 +150,40 @@ impl Feature for HouseholdFeature {
                     params![o.id, o.title, o.kind, o.due_on.to_string(), o.recurrence, o.amount.map(|m| m.minor), o.amount.map(|m| m.currency.code().to_string()), o.linked_asset, o.document_id, o.source_clause, chrono::Datelike::day(&o.due_on)],
                 )?;
             }
-            HouseholdCmd::CompleteObligation { id } => {
-                let (due, rec, anchor): (String, Option<String>, Option<u32>) = tx
-                    .query_row("SELECT due_on,recurrence,anchor_day FROM obligation WHERE id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            HouseholdCmd::PostponeObligation { id, to } => {
+                let due: String = tx
+                    .query_row("SELECT due_on FROM obligation WHERE id=?1 AND done=0", params![id], |r| r.get(0))
+                    .optional()?
+                    .ok_or_else(|| CoreError::NotFound(format!("obligation {id}")))?;
+                if to.to_string() <= due {
+                    return Err(CoreError::Invalid("pick a later date".into()));
+                }
+                // Keep the usual day so the following one isn't shifted too.
+                tx.execute(
+                    "UPDATE obligation SET anchor_day=COALESCE(anchor_day, CAST(strftime('%d', due_on) AS INTEGER)), orig_due=COALESCE(orig_due, due_on), due_on=?2 WHERE id=?1",
+                    params![id, to.to_string()],
+                )?;
+            }
+            HouseholdCmd::CompleteObligation { id } | HouseholdCmd::SkipObligation { id } => {
+                let (due, rec, anchor, orig): (String, Option<String>, Option<u32>, Option<String>) = tx
+                    .query_row("SELECT due_on,recurrence,anchor_day,orig_due FROM obligation WHERE id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                     .optional()?
                     .ok_or_else(|| CoreError::NotFound(format!("obligation {id}")))?;
                 let due = lt_core::parse_date(&due);
-                let anchor = anchor.unwrap_or_else(|| chrono::Datelike::day(&due));
-                match rec.as_deref().and_then(|r| next_due_on(due, r, anchor)) {
-                    Some(n) => tx.execute("UPDATE obligation SET due_on=?2 WHERE id=?1", params![id, n.to_string()])?,
-                    None => tx.execute("UPDATE obligation SET done=1 WHERE id=?1", params![id])?,
+                // After a postpone, count from the usual date, but never land on or before the
+                // postponed one (that occurrence is the one just handled).
+                let base = orig.map(|o| lt_core::parse_date(&o)).unwrap_or(due);
+                let anchor = anchor.unwrap_or_else(|| chrono::Datelike::day(&base));
+                let mut next = rec.as_deref().and_then(|r| next_due_on(base, r, anchor));
+                while let (Some(n), Some(r)) = (next, rec.as_deref()) {
+                    if n > due {
+                        break;
+                    }
+                    next = next_due_on(n, r, anchor);
+                }
+                match next {
+                    Some(n) => tx.execute("UPDATE obligation SET due_on=?2, orig_due=NULL WHERE id=?1", params![id, n.to_string()])?,
+                    None => tx.execute("UPDATE obligation SET done=1, orig_due=NULL WHERE id=?1", params![id])?,
                 };
             }
             HouseholdCmd::RenameItem { from, to } => {

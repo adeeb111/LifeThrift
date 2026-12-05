@@ -2269,9 +2269,11 @@ dependencies = [
  "lt-capture",
  "lt-core",
  "lt-crypto",
+ "lt-desk",
  "lt-household",
  "lt-insights",
  "lt-invest",
+ "lt-invoice",
  "lt-money",
  "lt-parsers",
  "lt-quotes",
@@ -2344,9 +2346,11 @@ dependencies = [
  "lt-capture",
  "lt-core",
  "lt-crypto",
+ "lt-desk",
  "lt-household",
  "lt-insights",
  "lt-invest",
+ "lt-invoice",
  "lt-money",
  "lt-parsers",
  "lt-quotes",
@@ -2411,6 +2415,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lt-desk"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "csv",
+ "lt-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lt-household"
 version = "0.1.0"
 dependencies = [
@@ -2444,6 +2460,19 @@ name = "lt-invest"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "lt-core",
+ "rusqlite",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lt-invoice"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "csv",
  "lt-core",
  "rusqlite",
  "rust_decimal",

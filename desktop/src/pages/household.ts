@@ -1,5 +1,5 @@
 import { call, exec } from "../api";
-import { amt, busy, card, empty, field, h, icon, isoToday, modal, money, shortDate, tabs, toast, toMinor } from "../ui";
+import { amt, busy, card, empty, field, h, icon, isoToday, modal, money, shortDate, tabs, toast, toMinor, EXP_OF } from "../ui";
 
 let tab = "dates";
 
@@ -22,8 +22,38 @@ async function dates(body: HTMLElement, redo: () => void) {
         h("span", { class: "tag" }, d.kind.replace(/_/g, " ")), h("span", { class: "grow" }, d.title), h("span", { class: "small muted" }, shortDate(d.due_on)),
         d.amount ? amt({ ...d.amount, minor: -d.amount.minor }) : null,
         // Tax dates and renewals come from elsewhere; only your own reminders can be ticked off here.
-        /^(tax-|renew-)/.test(d.id) ? null : h("button", { class: "btn icon ghost", title: "Done", "aria-label": "Done", onclick: async () => { try { await exec("household", { cmd: "complete_obligation", id: d.id }); redo(); } catch (e) { toast(String(e), true); } } }, icon("check")))))
+        /^(tax-|renew-)/.test(d.id) ? null : scheduled(d, redo))))
     : empty("Add renewals, warranties and bills so nothing sneaks up"));
+}
+
+/* Your own reminders: paid (record it), later (this time only), skip, or just done. */
+function scheduled(d: any, redo: () => void): HTMLElement {
+  const run = async (f: () => Promise<unknown>, msg: string) => { try { await f(); toast(msg); redo(); } catch (e) { toast(String(e), true); } };
+  const btn = (ic: string, title: string, onclick: () => void) => h("button", { class: "btn icon ghost", title, "aria-label": title, onclick }, icon(ic));
+  return h("span", { style: "display:flex;gap:2px" },
+    d.amount ? btn("plus", "Paid: record it", () => enterBill(d, redo)) : null,
+    btn("clock", "Later", async () => {
+      const to = h("input", { type: "date", value: d.due_on }) as HTMLInputElement;
+      await modal(`Move ${d.title}`, field("New date (this time only)", to), [{ label: "Move", primary: true, run: () => run(() => exec("household", { cmd: "postpone_obligation", id: d.id, to: to.value }), `Moved to ${shortDate(to.value)}`) }]);
+    }),
+    btn("x", "Skip this one", () => run(() => exec("household", { cmd: "skip_obligation", id: d.id }), "Skipped")),
+    btn("check", "Done", () => run(() => exec("household", { cmd: "complete_obligation", id: d.id }), "Done")));
+}
+
+async function enterBill(d: any, redo: () => void) {
+  const accts: any[] = (await call<any[]>("accounts")).filter((a) => a.balance.currency === d.amount.currency);
+  if (!accts.length) return toast(`Add a ${d.amount.currency} account first`, true);
+  const a = h("select", {}, ...accts.map((x) => h("option", { value: x.id }, x.name))) as HTMLSelectElement;
+  const on = h("input", { type: "date", value: isoToday() }) as HTMLInputElement;
+  const value = h("input", { inputmode: "decimal", value: (Math.abs(d.amount.minor) / 10 ** EXP_OF(d.amount.currency)).toFixed(EXP_OF(d.amount.currency)) }) as HTMLInputElement;
+  await modal(`Paid ${d.title}`, h("div", { class: "grid g2" }, field("From", a), field("On", on), field("Amount", value)),
+    [{ label: "Record", primary: true, run: async () => {
+      const m = toMinor(value.value, d.amount.currency);
+      if (!m || m <= 0) { toast("Enter what you paid", true); return false; }
+      const r = await call("bill_enter", { id: d.id, account_id: a.value, on: on.value, amount: { minor: m, currency: d.amount.currency } });
+      toast(r.entered ? "Recorded. Next one is on your list." : "That payment is already in the account. Next one is on your list.");
+      redo();
+    } }]);
 }
 
 async function addDate(done: () => void) {

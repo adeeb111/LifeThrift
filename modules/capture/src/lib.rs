@@ -247,6 +247,7 @@ impl Feature for CaptureFeature {
                         }
                         // Same line imported twice: keep the first, void the second.
                         ("txn", "txn") => {
+                            lt_money::check_open(tx, &right_id)?;
                             tx.execute("UPDATE txn SET status='void' WHERE id=?1", params![right_id])?;
                         }
                         ("transfer", "txn") => {

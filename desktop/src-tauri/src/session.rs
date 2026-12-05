@@ -17,6 +17,8 @@ pub struct Session {
     pub keys: KeyFile,
     pub device: DeviceIdentity,
     pub data_dir: PathBuf,
+    /// Set on unlock when the audit trail doesn't match its chain or the saved head.
+    pub audit_warning: Option<String>,
 }
 
 impl Session {
@@ -35,6 +37,8 @@ pub fn features() -> Vec<Arc<dyn Feature>> {
         Arc::new(lt_radar::RadarFeature),
         Arc::new(lt_tax::TaxFeature),
         Arc::new(lt_sim::store::PlanFeature),
+        Arc::new(lt_invoice::InvoiceFeature),
+        Arc::new(lt_desk::DeskFeature),
     ]
 }
 
@@ -80,7 +84,11 @@ pub fn create(dir: &Path, passphrase: &str, device_name: &str) -> Result<(Sessio
         drop(vault);
         return Err(undo(e));
     }
-    Ok((Session { vault, vk, keys: k, device, data_dir: dir.to_path_buf() }, recovery.to_string()))
+    let s = Session { vault, vk, keys: k, device, data_dir: dir.to_path_buf(), audit_warning: None };
+    // A new vault starts a new saved copy (an old one left in this folder would raise a false alarm).
+    save_anchor(&s);
+    apply_online(&s.vault);
+    Ok((s, recovery.to_string()))
 }
 
 /// Categories the tax summary reads, added to vaults made before they existed.
@@ -132,8 +140,72 @@ pub fn unlock(dir: &Path, how: Unlock) -> Result<Session, String> {
     };
     let device = keys::open_device(&vk, &k.device_sealed_b64)?;
     let mut vault = open(dir, &vk, &k)?;
+    apply_online(&vault);
+    let audit_warning = check_anchor(dir, &vault);
     add_tax_categories(&mut vault).map_err(|e| e.to_string())?;
-    Ok(Session { vault, vk, keys: k, device, data_dir: dir.to_path_buf() })
+    let s = Session { vault, vk, keys: k, device, data_dir: dir.to_path_buf(), audit_warning };
+    save_anchor(&s);
+    Ok(s)
+}
+
+/// This PC's Online services switches (IDEA-014). Missing = on (each still needs a step from you).
+pub fn apply_online(vault: &Vault) {
+    let saved: serde_json::Value = vault.meta_get("online_services").ok().flatten().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default();
+    for svc in lt_quotes::online::Service::ALL {
+        lt_quotes::online::set(svc, saved[svc.key()].as_bool().unwrap_or(true));
+    }
+}
+
+// --- Audit head anchor (IDEA-011) ---
+// The chain inside the vault shows edits; a copy of its head kept outside the
+// vault shows a cut-off end (events removed from the tail). Hashes only: the
+// file says nothing about what's in the vault.
+
+fn anchor_path(dir: &Path) -> PathBuf {
+    dir.join("audit-head.json")
+}
+
+/// What's wrong with the audit trail, if anything, compared with the saved head.
+pub fn check_anchor(dir: &Path, vault: &Vault) -> Option<String> {
+    let check = match vault.check_audit() {
+        Ok(c) => c,
+        Err(e) => return Some(format!("couldn't check the history: {e}")),
+    };
+    if let Some(at) = check.broken_at {
+        return Some(format!("history entry {at} was changed or removed"));
+    }
+    let file = std::fs::read(anchor_path(dir)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let Some(saved) = file else {
+        // Never saved yet (first unlock after this update): nothing to compare. Saved before: someone removed it.
+        return vault.meta_get("audit_anchor").ok().flatten().map(|_| "the copy of your history kept on this PC is missing".to_string());
+    };
+    let (Some(count), Some(head)) = (saved["count"].as_i64(), saved["head"].as_str()) else { return None };
+    if check.count < count {
+        return Some(format!("history is shorter than last time ({} of {count} entries)", check.count));
+    }
+    match vault.audit_head_at(count) {
+        Ok(Some(h)) if h == head => None,
+        Ok(_) => Some("history doesn't match the copy saved on this PC".into()),
+        Err(e) => Some(format!("couldn't check the history: {e}")),
+    }
+}
+
+/// Saves the current head, unless a warning is still open (saving would hide it).
+pub fn save_anchor(s: &Session) {
+    if s.audit_warning.is_some() {
+        return;
+    }
+    // Cheap: the last stored link. The full walk of the chain runs on unlock.
+    let Ok((count, head)) = s.vault.audit_tip() else { return };
+    let path = anchor_path(&s.data_dir);
+    let body = json!({ "count": count, "head": head }).to_string();
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(body.as_str()) {
+        return;
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        let _ = s.vault.meta_set("audit_anchor", "1");
+    }
 }
 
 /// New passphrase (needs the vault open). The recovery secret stays the same.
@@ -160,6 +232,9 @@ pub fn start_folder_watch(app: AppHandle) {
         std::thread::sleep(std::time::Duration::from_secs(30));
         watch_downloads_for_email(&app);
         let state = app.state::<AppState>();
+        if let Some(s) = state.session.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            save_anchor(s);
+        }
         let from_phone = crate::phone::cycle(&state);
         if from_phone > 0 {
             let _ = app.emit("phone", from_phone);
@@ -320,4 +395,31 @@ pub fn start_quote_loop(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+
+    #[test]
+    fn saved_head_catches_a_cut_off_history() {
+        let dir = std::env::temp_dir().join(format!("lt-anchor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut v = Vault::open_in_memory("dev-a", vec![]).unwrap();
+        for i in 0..3 {
+            v.execute(CoreCmd::CreateCategory { id: format!("c{i}"), name: format!("Cat {i}"), parent_id: None, kind: "expense".into() }.into_command()).unwrap();
+        }
+        assert_eq!(check_anchor(&dir, &v), None, "no saved head yet");
+        let c = v.check_audit().unwrap();
+        let put = |count: i64, head: &str| std::fs::write(anchor_path(&dir), json!({ "count": count, "head": head }).to_string()).unwrap();
+        put(c.count, &c.head);
+        assert_eq!(check_anchor(&dir, &v), None, "matches");
+        v.execute(CoreCmd::CreateCategory { id: "c9".into(), name: "Later".into(), parent_id: None, kind: "expense".into() }.into_command()).unwrap();
+        assert_eq!(check_anchor(&dir, &v), None, "newer events on top are fine");
+        put(c.count + 50, &c.head);
+        assert!(check_anchor(&dir, &v).unwrap().contains("shorter"));
+        put(c.count, "0000");
+        assert!(check_anchor(&dir, &v).unwrap().contains("doesn't match"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

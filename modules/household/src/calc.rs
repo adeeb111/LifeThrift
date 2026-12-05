@@ -157,7 +157,7 @@ pub fn normalize_product(raw: &str) -> String {
         let mut spend = 0i64;
         for c in &cats {
             spend += v.conn().query_row(
-                "SELECT COALESCE(SUM(-amount_minor),0) FROM txn WHERE category_id=?1 AND status!='void' AND transfer_group IS NULL AND posted_on>=?2 AND currency=?3",
+                "SELECT COALESCE(SUM(-amount_minor),0) FROM txn_line WHERE category_id=?1 AND status!='void' AND transfer_group IS NULL AND posted_on>=?2 AND currency=?3",
                 params![c, since.to_string(), cur],
                 |r| r.get::<_, i64>(0),
             )?;
