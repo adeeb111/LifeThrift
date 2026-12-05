@@ -23,6 +23,8 @@ pub enum CoreCmd {
     SetAccountOwner { id: Id, owner: Option<String> },
     /// The two names shown instead of "me" and "partner".
     SetHouseholdNames { me: String, partner: String },
+    /// What the person said they use LifeThrift for (asked once; goes to every device).
+    SetUsage { usage: Vec<String> },
 }
 
 impl CoreCmd {
@@ -44,7 +46,7 @@ impl Feature for CoreFeature {
         "shield"
     }
     fn migrations(&self) -> &'static [(u32, &'static str)] {
-        &[(1, include_str!("../schema/core_001.sql"))]
+        &[(1, include_str!("../schema/core_001.sql")), (2, include_str!("../schema/core_002.sql"))]
     }
 
     fn validate(&self, cmd: &Command) -> Result<()> {
@@ -92,6 +94,10 @@ impl Feature for CoreFeature {
             }
             CoreCmd::SetAccountOwner { id, owner } => {
                 tx.execute("UPDATE account SET owner=?2 WHERE id=?1", params![id, owner])?;
+            }
+            CoreCmd::SetUsage { usage } => {
+                let v = serde_json::to_string(&usage)?;
+                tx.execute("INSERT INTO meta(key,value) VALUES('usage',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![v])?;
             }
             CoreCmd::SetHouseholdNames { me, partner } => {
                 for (k, v) in [("name_me", me), ("name_partner", partner)] {

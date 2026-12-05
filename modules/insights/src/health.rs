@@ -29,7 +29,7 @@ pub fn health(v: &Vault, today: NaiveDate, base: Currency, rates: &[FxRate], sta
     let mut add = |id, icon, label: String, count: i64, go| out.push(Check { id, icon, ok: count == 0, label, count, go });
 
     add("uncategorized", "tag", "Uncategorized (90 days)".into(),
-        count(v, "SELECT COUNT(*) FROM txn WHERE category_id IS NULL AND transfer_group IS NULL AND status!='void' AND posted_on>=?1", &[&d90]), "money");
+        count(v, "SELECT COUNT(DISTINCT id) FROM txn_line WHERE category_id IS NULL AND transfer_group IS NULL AND status!='void' AND posted_on>=?1", &[&d90]), "money");
     if v.enabled("capture")? {
         add("duplicates", "copy", "Matches to confirm".into(), count(v, "SELECT COUNT(*) FROM match_suggestion WHERE state='open'", &[]), "capture");
         add("receipts", "receipt", "Receipts to check".into(), count(v, "SELECT COUNT(*) FROM receipt WHERE review IN ('needs_review','mismatch')", &[]), "capture");

@@ -8,15 +8,16 @@ let tab = "safety";
 export default async function vault(root: HTMLElement) {
   const redo = () => { root.replaceChildren(); vault(root); };
   root.append(h("header", { class: "page" }, h("h1", {}, "Vault")));
-  root.append(tabs([["safety", "Safety", "vault"], ["modules", "Modules", "list"], ["settings", "Settings", "settings"]], tab, (k) => { tab = k; redo(); }));
+  root.append(tabs([["safety", "Safety", "vault"], ["modules", "Modules", "list"], ["online", "Online", "globe"], ["settings", "Settings", "settings"]], tab, (k) => { tab = k; redo(); }));
   const body = h("div", {}, busy());
   root.append(body);
-  await ({ safety: () => safety(body), modules: () => modules(body, redo), settings: () => settings(body, redo), devices: () => devices(body) } as Record<string, () => Promise<void>>)[tab]();
+  await ({ safety: () => safety(body), modules: () => modules(body, redo), online: () => online(body), settings: () => settings(body, redo), devices: () => devices(body) } as Record<string, () => Promise<void>>)[tab]();
 }
 
 async function safety(body: HTMLElement) {
   const st = await call("status");
   const conflicts: any[] = await call("conflicts");
+  const audit = await call("audit");
   const remember = h("input", { type: "checkbox", checked: st.remembered });
   remember.addEventListener("change", async () => { await call("remember", { on: remember.checked }); toast(remember.checked ? "This PC will open without the passphrase" : "Passphrase needed each time"); });
   body.replaceChildren(h("div", { class: "grid g2" },
@@ -34,6 +35,12 @@ async function safety(body: HTMLElement) {
     card("Unlock", "lock", h("label", { style: "display:flex;gap:8px;align-items:center" }, remember, "Remember on this PC"),
       h("div", { class: "small muted" }, "Stored in Windows Credential Manager. Anyone using your Windows account could open LifeThrift."),
       h("button", { class: "btn", style: "margin-top:10px", onclick: changePass }, icon("key"), "Change passphrase")),
+    card("History", audit.ok ? "check" : "alert",
+      audit.ok
+        ? h("div", { class: "small muted" }, `${audit.count} changes, each sealed to the one before. Nothing edited or removed.`)
+        : h("div", {}, h("div", { class: "tag warn" }, "Check this"), h("div", { class: "small", style: "margin-top:6px" }, audit.warning ?? "History was changed"),
+            h("div", { class: "small muted" }, "Restore a backup if you didn't expect this."),
+            h("button", { class: "btn", style: "margin-top:10px", onclick: async () => { await call("audit_accept"); safety(body); } }, "I've checked it"))),
     card("Conflicts", "alert", ...(conflicts.length ? conflicts.map((c) => h("div", { class: "row" }, h("span", { class: "grow" }, `${c.entity} ${c.field}`),
       h("span", { class: "small" }, `here ${shown(c, c.local_json)} · other ${shown(c, c.remote_json)}`),
       h("button", { class: "btn", onclick: async () => { await exec("core", { cmd: "resolve_conflict", id: c.id, keep_local: true }); safety(body); } }, "Keep here"),
@@ -51,6 +58,21 @@ export async function changePass(current = "") {
     await call("change_passphrase", { current: c.value, new: a.value });
     toast("Passphrase changed. Your recovery secret still works.");
   } }]);
+}
+
+/* Every place LifeThrift can reach, what it sends, and a switch. Off = nothing leaves. */
+async function online(body: HTMLElement) {
+  const o = await call("online_get");
+  body.replaceChildren(card("Online services", "globe",
+    h("div", { class: "small muted" }, "LifeThrift never listens and has no account. These are the only places it can reach."),
+    ...o.services.map((x: any) => {
+      const sw = h("input", { type: "checkbox", checked: x.on, "aria-label": x.label }) as HTMLInputElement;
+      sw.addEventListener("change", async () => { await call("online_set", { key: x.key, on: sw.checked }); toast(sw.checked ? `${x.label} on` : `${x.label} off: nothing is sent`); });
+      return h("div", { class: "row", style: "align-items:flex-start" }, sw,
+        h("div", { class: "grow" }, h("div", {}, x.label), h("div", { class: "small muted" }, x.sends), h("div", { class: "small muted" }, x.hosts.join(" · "))));
+    }),
+    h("div", { class: "row" }, icon("phone"), h("span", { class: "grow small" }, "Phone"), h("span", { class: "small muted" }, o.phone_folder)),
+    h("div", { class: "small muted", style: "margin-top:8px" }, `${o.sent_this_session} requests sent since LifeThrift opened`)));
 }
 
 async function modules(body: HTMLElement, redo: () => void) {

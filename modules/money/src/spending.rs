@@ -20,16 +20,17 @@ fn months_back(d: NaiveDate, n: u32) -> NaiveDate {
     month_start(d).checked_sub_months(chrono::Months::new(n)).unwrap_or(d)
 }
 
-/// Raw spend rows: (date, payee, signed spend in minor units (refunds negative), category name).
-fn spend_rows(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> Result<Vec<(NaiveDate, String, i64, Option<String>)>> {
+/// Raw spend rows: (date, payee, signed spend in minor units (refunds negative), category name,
+/// first row of its bank line). A split line gives one row per part; only its first counts as a visit.
+fn spend_rows(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> Result<Vec<(NaiveDate, String, i64, Option<String>, bool)>> {
     let mut st = v.conn().prepare(&format!(
-        "SELECT t.posted_on, COALESCE(pp.name, t.counterparty, t.memo, 'Unknown'), -t.amount_minor, c.name
-         FROM txn t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id LEFT JOIN txn_party pp ON pp.txn_id=t.id
+        "SELECT t.posted_on, COALESCE(pp.name, t.counterparty, t.memo, 'Unknown'), -t.amount_minor, c.name, t.part <= 1
+         FROM txn_line t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id LEFT JOIN txn_party pp ON pp.txn_id=t.id
          WHERE {SPEND_FILTER} AND t.currency=?3 AND t.posted_on BETWEEN ?1 AND ?2
            AND (t.amount_minor<0 OR t.refund_of IS NOT NULL)"
     ))?;
     let rows = st.query_map(params![from.to_string(), to.to_string(), cur.code()], |r| {
-        Ok((parse_date(&r.get::<_, String>(0)?), r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<String>>(3)?))
+        Ok((parse_date(&r.get::<_, String>(0)?), r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, bool>(4)?))
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
@@ -112,11 +113,11 @@ pub fn merchants(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency, limit
     let hist = spend_rows(v, six, month_end(month_start(to)), cur)?;
     let mut g: HashMap<String, (i64, usize, NaiveDate, HashMap<String, usize>)> = HashMap::new();
     let mut sample: HashMap<String, String> = HashMap::new();
-    for (d, p, amt, cat) in &rows {
+    for (d, p, amt, cat, first) in &rows {
         sample.entry(display_name(&al, p)).or_insert_with(|| match_pattern(p));
         let e = g.entry(display_name(&al, p)).or_insert((0, 0, *d, HashMap::new()));
         e.0 += amt;
-        e.1 += 1;
+        e.1 += usize::from(*first);
         e.2 = e.2.max(*d);
         if let Some(c) = cat {
             *e.3.entry(c.clone()).or_default() += 1;
@@ -127,7 +128,7 @@ pub fn merchants(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency, limit
         .filter(|(_, e)| e.0 > 0)
         .map(|(name, (sum, count, last, cats))| {
             let mut months = vec![0i64; 6];
-            for (d, p, amt, _) in &hist {
+            for (d, p, amt, _, _) in &hist {
                 if display_name(&al, p) == name {
                     let idx = (d.year() * 12 + d.month() as i32) - (six.year() * 12 + six.month() as i32);
                     if (0..6).contains(&idx) {
@@ -208,7 +209,7 @@ pub fn subscriptions(v: &Vault, today: NaiveDate, cur: Currency) -> Result<Subsc
 /// Average spend per weekday (Mon..Sun) over the period.
 pub fn weekday_spend(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> Result<[i64; 7]> {
     let mut sums = [0i64; 7];
-    for (d, _, amt, _) in spend_rows(v, from, to, cur)? {
+    for (d, _, amt, _, _) in spend_rows(v, from, to, cur)? {
         sums[d.weekday().num_days_from_monday() as usize] += amt;
     }
     let weeks = ((to - from).num_days() / 7).max(1);
@@ -223,7 +224,7 @@ pub fn daily_spend(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> 
         by.insert(d, 0);
         d += Duration::days(1);
     }
-    for (day, _, amt, _) in spend_rows(v, from, to, cur)? {
+    for (day, _, amt, _, _) in spend_rows(v, from, to, cur)? {
         *by.entry(day).or_default() += amt;
     }
     Ok(by.into_iter().collect())
@@ -290,7 +291,7 @@ pub struct PersonSpend {
 pub fn by_owner(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> Result<Vec<PersonSpend>> {
     let mut st = v.conn().prepare(&format!(
         "SELECT COALESCE(a.owner,'unset'), COALESCE(c.name,'Uncategorized'), SUM(-t.amount_minor)
-         FROM txn t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id
+         FROM txn_line t JOIN account a ON a.id=t.account_id LEFT JOIN category c ON c.id=t.category_id
          WHERE {SPEND_FILTER} AND t.currency=?3 AND t.posted_on BETWEEN ?1 AND ?2 AND t.amount_minor<0
          GROUP BY 1,2 ORDER BY 3 DESC"
     ))?;

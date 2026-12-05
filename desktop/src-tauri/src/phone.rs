@@ -221,7 +221,7 @@ pub fn build(v: &Vault, t: NaiveDate) -> Result<Value, String> {
     let mut st = v
         .conn()
         .prepare(
-            "SELECT t.posted_on,t.amount_minor,t.currency,COALESCE(pp.name,t.counterparty,t.memo,''),c.name
+            "SELECT t.posted_on,t.amount_minor,t.currency,COALESCE(pp.name,t.counterparty,t.memo,''),COALESCE(c.name, CASE WHEN EXISTS(SELECT 1 FROM txn_split sp WHERE sp.txn_id=t.id) THEN 'Split' END)
              FROM txn t LEFT JOIN category c ON c.id=t.category_id LEFT JOIN txn_party pp ON pp.txn_id=t.id
              WHERE t.status!='void' AND t.transfer_group IS NULL AND t.posted_on<=?1
              ORDER BY t.posted_on DESC, t.created_at DESC LIMIT 15",

@@ -102,7 +102,7 @@ fn kind_from(s: &str) -> AccountKind {
         let q = |sql: &str| -> Result<i64> {
             Ok(v.conn().query_row(sql, params![from.to_string(), to.to_string(), currency.code()], |r| r.get(0))?)
         };
-        let base = "FROM txn t JOIN account a ON a.id=t.account_id
+        let base = "FROM txn_line t JOIN account a ON a.id=t.account_id
                     WHERE t.status!='void' AND t.posted_on BETWEEN ?1 AND ?2 AND t.currency=?3
                     AND a.kind NOT IN ('investment','tfsa','rrsp','fhsa')
                     AND (t.category_id IS NULL OR t.category_id NOT IN (SELECT id FROM category WHERE kind='transfer'))";
@@ -110,7 +110,7 @@ fn kind_from(s: &str) -> AccountKind {
         let out = q(&format!("SELECT COALESCE(SUM(-amount_minor),0) {base} AND amount_minor<0 AND transfer_group IS NULL"))?;
         let refunds = q(&format!("SELECT COALESCE(SUM(amount_minor),0) {base} AND amount_minor>0 AND transfer_group IS NULL AND refund_of IS NOT NULL"))?;
         let moved = q(&format!("SELECT COALESCE(SUM(amount_minor),0) {base} AND amount_minor>0 AND transfer_group IS NOT NULL"))?;
-        let uncategorized = q(&format!("SELECT COUNT(*) {base} AND transfer_group IS NULL AND category_id IS NULL"))?;
+        let uncategorized = q(&format!("SELECT COUNT(DISTINCT t.id) {base} AND transfer_group IS NULL AND category_id IS NULL"))?;
         let expenses = out - refunds;
         Ok(CashFlow {
             from,
@@ -126,7 +126,7 @@ fn kind_from(s: &str) -> AccountKind {
     pub fn spending_by_category(v: &Vault, from: NaiveDate, to: NaiveDate, currency: Currency) -> Result<Vec<CategorySpend>> {
         let mut st = v.conn().prepare(
             "SELECT t.category_id, COALESCE(c.name,'Uncategorized'), SUM(-t.amount_minor)
-             FROM txn t LEFT JOIN category c ON c.id=t.category_id
+             FROM txn_line t LEFT JOIN category c ON c.id=t.category_id
              WHERE t.status!='void' AND t.transfer_group IS NULL AND t.currency=?3 AND (c.kind IS NULL OR c.kind!='transfer')
                AND t.posted_on BETWEEN ?1 AND ?2 AND (t.amount_minor<0 OR t.refund_of IS NOT NULL)
              GROUP BY t.category_id ORDER BY 3 DESC",
@@ -155,7 +155,7 @@ fn kind_from(s: &str) -> AccountKind {
             .collect::<std::result::Result<_, _>>()?;
         let spent_in = |cat: &str, f: NaiveDate, t: NaiveDate| -> Result<i64> {
             Ok(v.conn().query_row(
-                "SELECT COALESCE(SUM(-amount_minor),0) FROM txn WHERE category_id=?1 AND status!='void'
+                "SELECT COALESCE(SUM(-amount_minor),0) FROM txn_line WHERE category_id=?1 AND status!='void'
                  AND transfer_group IS NULL AND posted_on BETWEEN ?2 AND ?3",
                 params![cat, f.to_string(), t.to_string()],
                 |r| r.get(0),

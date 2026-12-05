@@ -59,7 +59,7 @@ fn cat_total(v: &Vault, name: &str, from: &str, to: &str) -> i64 {
     v.conn()
         .query_row(
             // Registered accounts (TFSA, RRSP, FHSA) are tax-sheltered: their interest isn't on the return.
-            "SELECT COALESCE(SUM(x.amount_minor),0) FROM txn x JOIN category c ON c.id=x.category_id JOIN account a ON a.id=x.account_id
+            "SELECT COALESCE(SUM(x.amount_minor),0) FROM txn_line x JOIN category c ON c.id=x.category_id JOIN account a ON a.id=x.account_id
              WHERE c.name=?1 AND x.status!='void' AND x.currency='CAD' AND x.posted_on BETWEEN ?2 AND ?3
                AND a.kind NOT IN ('tfsa','rrsp','fhsa')",
             params![name, from, to],
@@ -172,7 +172,7 @@ pub fn tax_year(v: &Vault, year: i32) -> Result<TaxYear> {
         v.conn().query_row("SELECT received FROM tax_slip WHERE year=?1 AND slip=?2 AND issuer=?3", params![year, slip, issuer], |r| r.get(0)).unwrap_or(false)
     };
     let mut st = v.conn().prepare(
-        "SELECT DISTINCT COALESCE(NULLIF(x.counterparty,''),x.memo,'Employer') FROM txn x JOIN category c ON c.id=x.category_id
+        "SELECT DISTINCT COALESCE(NULLIF(x.counterparty,''),x.memo,'Employer') FROM txn_line x JOIN category c ON c.id=x.category_id
          WHERE c.name='Salary' AND x.status!='void' AND x.posted_on BETWEEN ?1 AND ?2 LIMIT 5",
     )?;
     let payers: Vec<String> = st.query_map(params![f, t], |r| r.get(0))?.filter_map(|x| x.ok()).collect();
@@ -181,7 +181,7 @@ pub fn tax_year(v: &Vault, year: i32) -> Result<TaxYear> {
         slips.push(Slip { received: received("T4", &name), slip: "T4".into(), issuer: name, why: "Salary deposits".into() });
     }
     let mut st = v.conn().prepare(
-        "SELECT a.name, SUM(x.amount_minor) FROM txn x JOIN account a ON a.id=x.account_id JOIN category c ON c.id=x.category_id
+        "SELECT a.name, SUM(x.amount_minor) FROM txn_line x JOIN account a ON a.id=x.account_id JOIN category c ON c.id=x.category_id
          WHERE c.name='Interest' AND a.kind NOT IN ('tfsa','rrsp','fhsa') AND x.posted_on BETWEEN ?1 AND ?2 GROUP BY a.name HAVING SUM(x.amount_minor)>=5000",
     )?;
     let banks: Vec<String> = st.query_map(params![f, t], |r| r.get(0))?.filter_map(|x| x.ok()).collect();

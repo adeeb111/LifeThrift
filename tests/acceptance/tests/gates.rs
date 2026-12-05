@@ -18,6 +18,8 @@ fn features() -> Vec<Arc<dyn Feature>> {
         Arc::new(lt_radar::RadarFeature),
         Arc::new(lt_tax::TaxFeature),
         Arc::new(lt_sim::store::PlanFeature),
+        Arc::new(lt_invoice::InvoiceFeature),
+        Arc::new(lt_desk::DeskFeature),
     ]
 }
 
@@ -566,4 +568,486 @@ fn why_splits_the_change_into_reasons_that_add_up() {
     assert_eq!(get("more_often"), 40_00, "one extra cafe visit at October's price");
     assert_eq!(get("paid_more"), 10_00 + 30_00, "cafe $5 more each time ×2, groceries $30 more");
     assert_eq!(w.reasons[0].key, "one_time", "biggest first");
+}
+
+// ---------------------------------------------------------------- split lines (IDEA-006)
+
+fn category(v: &mut Vault, id: &str) {
+    v.execute(CoreCmd::CreateCategory { id: id.into(), name: id.into(), parent_id: None, kind: "expense".into() }.into_command()).unwrap();
+}
+
+fn part(cat: &str, minor: i64) -> lt_money::SplitPart {
+    lt_money::SplitPart { category_id: Some(cat.into()), amount: cad(minor), memo: None }
+}
+
+#[test]
+fn split_parts_add_up_survive_reimport_and_count_in_reports() {
+    let mut v = vault();
+    account(&mut v, "visa", AccountKind::CreditCard);
+    category(&mut v, "Groceries");
+    category(&mut v, "Household");
+    let rows = vec![txn("2026-11-03", -10_000, "COSTCO WHOLESALE", "s1")];
+    v.execute(MoneyCmd::ImportTransactions { account_id: "visa".into(), rows: rows.clone(), source_kind: "csv".into(), batch_id: "b1".into(), statement: None }.into_command()).unwrap();
+    let id = "b1-0".to_string();
+
+    // Parts must add up exactly, in the line's direction.
+    let split = |v: &mut Vault, parts: Vec<lt_money::SplitPart>| v.execute(MoneyCmd::SplitTransaction { id: id.clone(), parts }.into_command());
+    assert!(split(&mut v, vec![part("Groceries", -6_000), part("Household", -3_999)]).is_err(), "one cent short");
+    assert!(split(&mut v, vec![part("Groceries", -12_000), part("Household", 2_000)]).is_err(), "a part going the other way");
+    assert!(split(&mut v, vec![part("Groceries", -10_000)]).is_err(), "one part isn't a split");
+    split(&mut v, vec![part("Groceries", -6_500), part("Household", -3_500)]).unwrap();
+
+    // Same file again: no duplicate, parts kept.
+    let again = v.execute(MoneyCmd::ImportTransactions { account_id: "visa".into(), rows, source_kind: "csv".into(), batch_id: "b2".into(), statement: None }.into_command()).unwrap();
+    assert_eq!(again.inserted, 0);
+
+    let by_cat = lt_money::spending_by_category(&v, d("2026-11-01"), d("2026-11-30"), Currency::CAD).unwrap();
+    let got = |c: &str| by_cat.iter().find(|x| x.category_id.as_deref() == Some(c)).map(|x| x.spent.minor);
+    assert_eq!((got("Groceries"), got("Household")), (Some(6_500), Some(3_500)));
+    assert!(by_cat.iter().all(|x| x.category_id.is_some()), "nothing left uncategorized");
+    let cf = lt_money::cash_flow(&v, d("2026-11-01"), d("2026-11-30"), Currency::CAD).unwrap();
+    assert_eq!((cf.expenses.minor, cf.uncategorized_count), (10_000, 0), "the line counts once in totals");
+
+    // Amount edits wait until the split is undone; one category undoes it.
+    assert!(v.execute(MoneyCmd::EditTransactionAmount { id: id.clone(), expected: cad(-10_000), new: cad(-9_000) }.into_command()).is_err());
+    v.execute(MoneyCmd::CategorizeTransaction { id: id.clone(), category_id: Some("Groceries".into()) }.into_command()).unwrap();
+    let by_cat = lt_money::spending_by_category(&v, d("2026-11-01"), d("2026-11-30"), Currency::CAD).unwrap();
+    assert_eq!(by_cat.len(), 1);
+    assert_eq!(by_cat[0].spent.minor, 10_000);
+}
+
+// ---------------------------------------------------------------- reconcile and lock (IDEA-008)
+
+#[test]
+fn reconciled_period_is_locked_until_unlocked() {
+    let mut v = vault();
+    account(&mut v, "chq", AccountKind::Chequing);
+    let rows = vec![txn("2026-10-05", 300_000, "PAYROLL", "l1"), txn("2026-10-20", -12_345, "HYDRO OTTAWA", "l2"), txn("2026-11-02", -4_000, "SHOPPERS", "l3")];
+    v.execute(MoneyCmd::ImportTransactions { account_id: "chq".into(), rows, source_kind: "csv".into(), batch_id: "b".into(), statement: None }.into_command()).unwrap();
+    let lock = |v: &mut Vault, minor: i64| v.execute(MoneyCmd::ReconcileAndLock { account_id: "chq".into(), through: d("2026-10-31"), balance: cad(minor) }.into_command());
+
+    let off = lock(&mut v, 287_600).unwrap_err().to_string();
+    assert!(off.contains("off by"), "{off}");
+    lock(&mut v, 287_655).unwrap();
+
+    // Inside the closed period: no new lines, no removals, no amount changes.
+    assert!(v.execute(MoneyCmd::VoidTransaction { id: "b-1".into() }.into_command()).is_err());
+    assert!(v.execute(MoneyCmd::EditTransactionAmount { id: "b-1".into(), expected: cad(-12_345), new: cad(-12_000) }.into_command()).is_err());
+    assert!(v.execute(MoneyCmd::AddTransaction { id: "m1".into(), account_id: "chq".into(), txn: txn("2026-10-15", -500, "CASH", "m1"), source_kind: "manual".into() }.into_command()).is_err());
+    let late = v.execute(MoneyCmd::ImportTransactions { account_id: "chq".into(), rows: vec![txn("2026-10-25", -999, "LATE LINE", "l9")], source_kind: "csv".into(), batch_id: "b9".into(), statement: None }.into_command()).unwrap();
+    assert_eq!(late.inserted, 0);
+    assert!(late.message.unwrap().contains("locked"));
+    // After it: business as usual.
+    v.execute(MoneyCmd::VoidTransaction { id: "b-2".into() }.into_command()).unwrap();
+
+    // Unlocking is its own step, and then edits work again.
+    v.execute(MoneyCmd::UnlockPeriod { account_id: "chq".into() }.into_command()).unwrap();
+    v.execute(MoneyCmd::VoidTransaction { id: "b-1".into() }.into_command()).unwrap();
+}
+
+// ---------------------------------------------------------------- online services (IDEA-014)
+
+#[test]
+fn nothing_goes_out_when_every_service_is_off() {
+    use lt_quotes::online::{self, Service};
+    for s in Service::ALL {
+        online::set(s, false);
+    }
+    let before = online::sent();
+    for s in Service::ALL {
+        for host in s.hosts() {
+            let e = lt_quotes::get(&format!("https://{host}/anything")).unwrap_err();
+            assert!(matches!(e, lt_quotes::QuoteError::Off(_)), "{host}: {e}");
+        }
+    }
+    assert!(lt_quotes::boc_rate("USD").is_err());
+    let keys = vec![(lt_quotes::Provider::Fmp, "KEY".to_string())];
+    let mut pacer = lt_quotes::Pacer::default();
+    let (got, problems) = lt_quotes::refresh(&["VFV.TO".into(), "AAPL".into()], &keys, &lt_quotes::Pace::default(), &mut pacer, chrono::Utc::now());
+    assert!(got.is_empty() && problems.is_empty());
+    assert_eq!(online::sent(), before, "no request left the app");
+    // Every host the app may reach belongs to a switch.
+    for s in Service::ALL {
+        online::set(s, true);
+    }
+}
+
+// ---------------------------------------------------------------- scheduled entries (IDEA-009)
+
+#[test]
+fn bill_postpone_keeps_its_usual_day_and_skip_moves_on() {
+    use lt_household::{HouseholdCmd, Obligation};
+    let mut v = vault();
+    let ob = Obligation { id: "rent".into(), title: "Rent".into(), kind: "bill".into(), due_on: d("2026-12-01"), recurrence: Some("monthly".into()), amount: Some(cad(180_000)), linked_asset: None, document_id: None, source_clause: None };
+    v.execute(HouseholdCmd::AddObligation { obligation: ob }.into_command()).unwrap();
+    let due = |v: &Vault| v.conn().query_row("SELECT due_on FROM obligation WHERE id='rent'", [], |r| r.get::<_, String>(0)).unwrap();
+
+    assert!(v.execute(HouseholdCmd::PostponeObligation { id: "rent".into(), to: d("2026-11-30") }.into_command()).is_err(), "only later");
+    v.execute(HouseholdCmd::PostponeObligation { id: "rent".into(), to: d("2026-12-04") }.into_command()).unwrap();
+    assert_eq!(due(&v), "2026-12-04");
+    v.execute(HouseholdCmd::CompleteObligation { id: "rent".into() }.into_command()).unwrap();
+    assert_eq!(due(&v), "2027-01-01", "back on the 1st after a one-time delay");
+    v.execute(HouseholdCmd::SkipObligation { id: "rent".into() }.into_command()).unwrap();
+    assert_eq!(due(&v), "2027-02-01");
+}
+
+// ---------------------------------------------------------------- visible rules (IDEA-007)
+
+fn rule(id: &str, value: &str, cat: &str) -> lt_money::rules::Rule {
+    lt_money::rules::Rule { id: id.into(), position: 0, field: "payee".into(), op: "contains".into(), value: value.into(), min_minor: None, max_minor: None, account_id: None, set_category: Some(cat.into()), set_payee: None, enabled: true }
+}
+
+#[test]
+fn rules_run_in_order_preview_first_and_undo() {
+    let mut v = vault();
+    account(&mut v, "visa", AccountKind::CreditCard);
+    category(&mut v, "Coffee");
+    category(&mut v, "Household");
+    let rows = vec![txn("2026-11-03", -550, "TIM HORTONS #12", "a"), txn("2026-11-04", -8_200, "WALMART SUPERCENTER", "b"), txn("2026-11-05", -1_299, "WALMART.CA", "c")];
+    v.execute(MoneyCmd::ImportTransactions { account_id: "visa".into(), rows, source_kind: "csv".into(), batch_id: "b".into(), statement: None }.into_command()).unwrap();
+    let cat_of = |v: &Vault, id: &str| v.conn().query_row("SELECT category_id FROM txn WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).unwrap();
+
+    // Two rules: the narrower one sits on top, so it wins.
+    let mut small = rule("r-small", "WALMART", "Coffee");
+    small.max_minor = Some(2_000);
+    v.execute(MoneyCmd::SaveRule { rule: rule("r-wal", "WALMART", "Household") }.into_command()).unwrap();
+    v.execute(MoneyCmd::SaveRule { rule: small }.into_command()).unwrap();
+    v.execute(MoneyCmd::MoveRule { id: "r-small".into(), to: 1 }.into_command()).unwrap();
+    let order: Vec<String> = lt_money::rules::all(&v).unwrap().into_iter().map(|r| format!("{}:{}", r.position, r.id)).collect();
+    assert_eq!(order, ["1:r-small", "2:r-wal"]);
+    assert!(v.execute(MoneyCmd::SaveRule { rule: lt_money::rules::Rule { set_category: None, ..rule("r-x", "AB", "Coffee") } }.into_command()).is_err(), "nothing to set");
+
+    // Preview changes nothing; applying changes exactly what was previewed.
+    let r = lt_money::rules::all(&v).unwrap().into_iter().find(|r| r.id == "r-wal").unwrap();
+    let preview = lt_money::rules::preview(&v, &r, false).unwrap();
+    assert_eq!(preview.len(), 2);
+    let before = (cat_of(&v, "b-1"), cat_of(&v, "b-2"));
+    let out = v.execute(MoneyCmd::ApplyRule { id: "r-wal".into(), run_id: "run1".into(), only_unset: false }.into_command()).unwrap();
+    assert_eq!(out.inserted, 2);
+    assert_eq!(cat_of(&v, "b-1").as_deref(), Some("Household"));
+    v.execute(MoneyCmd::UndoRuleRun { run_id: "run1".into() }.into_command()).unwrap();
+    assert_eq!((cat_of(&v, "b-1"), cat_of(&v, "b-2")), before, "undo puts it all back");
+    assert!(v.execute(MoneyCmd::UndoRuleRun { run_id: "run1".into() }.into_command()).is_err());
+
+    // New lines: first matching rule, in order.
+    let more = vec![txn("2026-11-20", -999, "WALMART.CA", "d"), txn("2026-11-21", -5_000, "WALMART SUPERCENTER", "e")];
+    v.execute(MoneyCmd::ImportTransactions { account_id: "visa".into(), rows: more, source_kind: "csv".into(), batch_id: "n".into(), statement: None }.into_command()).unwrap();
+    assert_eq!(cat_of(&v, "n-0").as_deref(), Some("Coffee"));
+    assert_eq!(cat_of(&v, "n-1").as_deref(), Some("Household"));
+}
+
+// ---------------------------------------------------------------- goals and "money you have" (IDEA-010, IDEA-001)
+
+#[test]
+fn goals_use_real_balances_and_are_set_aside_from_spending_money() {
+    let mut v = vault();
+    account(&mut v, "chq", AccountKind::Chequing);
+    account(&mut v, "hisa", AccountKind::Savings);
+    account(&mut v, "visa", AccountKind::CreditCard);
+    category(&mut v, "Groceries");
+    let imp = |v: &mut Vault, acct: &str, rows: Vec<NewTxn>, b: &str| { v.execute(MoneyCmd::ImportTransactions { account_id: acct.into(), rows, source_kind: "csv".into(), batch_id: b.into(), statement: None }.into_command()).unwrap(); };
+    imp(&mut v, "chq", vec![txn("2026-12-01", 300_000, "PAYROLL", "p")], "c");
+    imp(&mut v, "hisa", vec![txn("2026-12-01", 250_000, "TRANSFER IN", "h")], "s");
+    imp(&mut v, "visa", vec![txn("2026-12-02", -40_000, "AIR CANADA", "v")], "v");
+
+    v.execute(MoneyCmd::SaveGoal { id: "trip".into(), name: "Dhaka trip".into(), target: cad(1_000_000), by: Some(d("2027-06-01")), account_ids: vec!["hisa".into()] }.into_command()).unwrap();
+    assert!(v.execute(MoneyCmd::SaveGoal { id: "car".into(), name: "Car".into(), target: cad(500_000), by: None, account_ids: vec!["hisa".into()] }.into_command()).is_err(), "an account counts toward one goal");
+
+    let today = d("2026-12-05");
+    let g = &lt_money::goals::all(&v, today).unwrap()[0];
+    assert_eq!((g.saved.minor, g.percent, g.months_left), (250_000, 25, Some(5)));
+    assert_eq!(g.per_month.unwrap().minor, 150_000, "7,500 left over 5 months");
+
+    v.execute(MoneyCmd::SetBudget { id: "bg".into(), category_id: "Groceries".into(), month: "2026-12".into(), target: cad(60_000), rollover: false }.into_command()).unwrap();
+    let a = lt_money::goals::available(&v, today, Currency::CAD).unwrap();
+    // 3,000 in chequing less 400 owed on the card; savings is the trip's.
+    assert_eq!((a.have.minor, a.set_aside.minor, a.budgets_left.minor), (260_000, 250_000, 60_000));
+    assert_eq!(a.free.minor, 200_000);
+}
+
+// ---------------------------------------------------------------- invoices (IDEA-002)
+
+mod invoices {
+    use super::*;
+    use lt_invoice::{Client, DraftInput, InvoiceCmd, LineInput, Profile};
+
+    fn run(v: &mut Vault, c: InvoiceCmd) -> lt_core::Result<lt_core::Outcome> {
+        v.execute(c.into_command())
+    }
+    fn setup() -> Vault {
+        let mut v = vault();
+        v.execute(CoreCmd::SetModule { module: "invoice".into(), enabled: true }.into_command()).unwrap();
+        for (id, kind) in [("me", "own"), ("cust", "customer")] {
+            run(&mut v, InvoiceCmd::SaveProfile { profile: Profile { id: id.into(), name: format!("{id} biz"), kind: kind.into(), address: None, tax_id: None, currency: "CAD".into(), prefix: String::new() } }).unwrap();
+        }
+        run(&mut v, InvoiceCmd::SaveClient { client: Client { id: "acme".into(), profile_id: "me".into(), name: "Acme Ltd".into(), email: None, address: None } }).unwrap();
+        run(&mut v, InvoiceCmd::SaveClient { client: Client { id: "zed".into(), profile_id: "cust".into(), name: "Zed Co".into(), email: None, address: None } }).unwrap();
+        v
+    }
+    fn line(desc: &str, qty: &str, unit: i64) -> LineInput {
+        LineInput { description: desc.into(), qty: qty.into(), unit_minor: unit, tax_bp: 1300 }
+    }
+    fn draft(id: &str, profile: &str, client: &str, kind: &str, lines: Vec<LineInput>) -> DraftInput {
+        DraftInput { id: id.into(), profile_id: profile.into(), client_id: client.into(), kind: kind.into(), issued_on: None, due_on: Some(d("2026-12-31")), notes: None, lines, recurrence: None, next_on: None }
+    }
+
+    #[test]
+    fn own_and_customer_books_stay_apart_and_numbers_have_no_gaps() {
+        let mut v = setup();
+        assert!(run(&mut v, InvoiceCmd::SaveDraft { draft: draft("x", "me", "zed", "invoice", vec![line("Work", "1", 10_000)]) }).is_err(), "client from the other book");
+        for i in 0..3 {
+            run(&mut v, InvoiceCmd::SaveDraft { draft: draft(&format!("a{i}"), "me", "acme", "invoice", vec![line("Work", "1", 10_000)]) }).unwrap();
+        }
+        run(&mut v, InvoiceCmd::SaveDraft { draft: draft("z0", "cust", "zed", "invoice", vec![line("Work", "1", 10_000)]) }).unwrap();
+        // A draft that's deleted never takes a number.
+        run(&mut v, InvoiceCmd::DeleteDraft { id: "a1".into() }).unwrap();
+        let n0 = run(&mut v, InvoiceCmd::Finalize { id: "a0".into(), on: d("2026-12-01"), number: None }).unwrap().message.unwrap();
+        let n2 = run(&mut v, InvoiceCmd::Finalize { id: "a2".into(), on: d("2026-12-02"), number: None }).unwrap().message.unwrap();
+        let z0 = run(&mut v, InvoiceCmd::Finalize { id: "z0".into(), on: d("2026-12-02"), number: None }).unwrap().message.unwrap();
+        assert_eq!((n0.as_str(), n2.as_str(), z0.as_str()), ("INV-0001", "INV-0002", "INV-0001"), "each book counts on its own");
+        assert!(run(&mut v, InvoiceCmd::Finalize { id: "a0".into(), on: d("2026-12-03"), number: None }).is_err());
+        let me = lt_invoice::docs(&v, Some("me"), d("2026-12-05")).unwrap();
+        assert!(me.iter().all(|x| x.profile_id == "me") && me.len() == 2);
+    }
+
+    #[test]
+    fn final_invoices_are_fixed_and_fixed_with_credit_notes() {
+        let mut v = setup();
+        run(&mut v, InvoiceCmd::SaveDraft { draft: draft("i", "me", "acme", "invoice", vec![line("Design", "10", 8_500), line("Hosting", "1", 2_000)]) }).unwrap();
+        run(&mut v, InvoiceCmd::Finalize { id: "i".into(), on: d("2026-12-01"), number: None }).unwrap();
+        // 85,000 + 2,000 = 87,000 net; 13% = 11,310 tax; 98,310 total.
+        let p = lt_invoice::paper(&v, "i").unwrap();
+        assert_eq!((p["subtotal"].as_i64(), p["tax"].as_i64(), p["total"].as_i64()), (Some(87_000), Some(11_310), Some(98_310)));
+        assert!(run(&mut v, InvoiceCmd::SaveDraft { draft: draft("i", "me", "acme", "invoice", vec![line("Design", "1", 1)]) }).is_err(), "final can't change");
+        assert!(run(&mut v, InvoiceCmd::DeleteDraft { id: "i".into() }).is_err(), "final can't be deleted");
+
+        // Partial payment, then a credit for the hosting, then the rest.
+        run(&mut v, InvoiceCmd::RecordPayment { id: "p1".into(), doc_id: "i".into(), paid_on: d("2026-12-05"), amount: cad(50_000), txn_id: None }).unwrap();
+        let st = |v: &Vault| lt_invoice::docs(v, Some("me"), d("2026-12-06")).unwrap().into_iter().find(|x| x.id == "i").unwrap();
+        assert_eq!((st(&v).state.as_str(), st(&v).owed.minor), ("part_paid", 48_310));
+        run(&mut v, InvoiceCmd::CreditNote { invoice_id: "i".into(), new_id: "cn".into(), lines: Some(vec![line("Hosting not used", "1", 2_000)]) }).unwrap();
+        assert_eq!(run(&mut v, InvoiceCmd::Finalize { id: "cn".into(), on: d("2026-12-06"), number: None }).unwrap().message.as_deref(), Some("CN-0001"));
+        assert_eq!(st(&v).owed.minor, 48_310 - 2_260);
+        assert!(run(&mut v, InvoiceCmd::RecordPayment { id: "p2".into(), doc_id: "i".into(), paid_on: d("2026-12-07"), amount: cad(46_051), txn_id: None }).is_err(), "not more than owed");
+
+        // Link the last payment to a real deposit; that deposit can't pay twice.
+        account(&mut v, "chq", AccountKind::Chequing);
+        v.execute(MoneyCmd::ImportTransactions { account_id: "chq".into(), rows: vec![txn("2026-12-08", 46_050, "E-TRANSFER ACME", "dep")], source_kind: "csv".into(), batch_id: "bk".into(), statement: None }.into_command()).unwrap();
+        assert_eq!(lt_invoice::payment_candidates(&v, "i").unwrap()[0]["id"], "bk-0");
+        run(&mut v, InvoiceCmd::RecordPayment { id: "p2".into(), doc_id: "i".into(), paid_on: d("2026-12-08"), amount: cad(46_050), txn_id: Some("bk-0".into()) }).unwrap();
+        assert_eq!(st(&v).state, "paid");
+        assert!(lt_invoice::payment_candidates(&v, "i").unwrap().is_empty());
+    }
+
+    #[test]
+    fn quotes_convert_once_and_templates_make_drafts() {
+        let mut v = setup();
+        run(&mut v, InvoiceCmd::SaveDraft { draft: draft("q", "me", "acme", "quote", vec![line("Site", "1", 150_000)]) }).unwrap();
+        assert_eq!(run(&mut v, InvoiceCmd::Finalize { id: "q".into(), on: d("2026-11-01"), number: None }).unwrap().message.as_deref(), Some("Q-0001"));
+        run(&mut v, InvoiceCmd::ConvertQuote { quote_id: "q".into(), new_id: "qi".into() }).unwrap();
+        assert!(run(&mut v, InvoiceCmd::ConvertQuote { quote_id: "q".into(), new_id: "qi2".into() }).is_err());
+        assert_eq!(lt_invoice::paper(&v, "qi").unwrap()["total"].as_i64(), Some(169_500));
+
+        let mut t = draft("t", "me", "acme", "invoice", vec![line("Retainer", "1", 100_000)]);
+        t.recurrence = Some("monthly".into());
+        t.next_on = Some(d("2026-10-15"));
+        run(&mut v, InvoiceCmd::SaveDraft { draft: t }).unwrap();
+        assert!(run(&mut v, InvoiceCmd::Finalize { id: "t".into(), on: d("2026-10-15"), number: None }).is_err(), "templates aren't sent");
+        let made = run(&mut v, InvoiceCmd::MakeRecurringDrafts { today: d("2026-12-05") }).unwrap();
+        assert_eq!(made.inserted, 2, "Oct 15 and Nov 15; Dec 15 is not due yet");
+        assert_eq!(run(&mut v, InvoiceCmd::MakeRecurringDrafts { today: d("2026-12-05") }).unwrap().inserted, 0, "running again makes nothing new");
+
+        // Paper and spreadsheet come out readable.
+        run(&mut v, InvoiceCmd::Finalize { id: "qi".into(), on: d("2026-12-01"), number: None }).unwrap();
+        let pdf = lt_invoice::pdf::render(&lt_invoice::paper(&v, "qi").unwrap());
+        assert!(pdf.starts_with(b"%PDF-1.4") && pdf.ends_with(b"%%EOF\n"));
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("(INV-0001)") && text.contains("(Acme Ltd)"));
+        let xref: usize = text.rsplit("startxref\n").next().unwrap().lines().next().unwrap().parse().unwrap();
+        assert_eq!(&pdf[xref..xref + 4], b"xref", "xref offset points at the table");
+        let dir = std::env::temp_dir().join(format!("lt-inv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = lt_invoice::export_csv(&v, "me", &dir.join("x.csv")).unwrap();
+        assert_eq!(n, 2, "the final quote and the final invoice");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+// ---------------------------------------------------------------- notes and tasks (IDEA-003, 012, 013)
+
+mod desk {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use lt_desk::DeskCmd;
+
+    fn dv() -> Vault {
+        let mut v = vault();
+        v.execute(CoreCmd::SetModule { module: "desk".into(), enabled: true }.into_command()).unwrap();
+        v
+    }
+
+    fn at(min: i64) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 5, 9, 0, 0).unwrap() + chrono::Duration::minutes(min)
+    }
+
+    #[test]
+    fn note_history_folds_quick_saves_and_restores() {
+        let mut v = dv();
+        let save = |v: &mut Vault, body: &str, m: i64| v.execute(DeskCmd::SaveNote { id: "n".into(), title: "Plan".into(), body: body.into(), folder: String::new(), at: at(m) }.into_command()).unwrap();
+        save(&mut v, "a", 0);
+        save(&mut v, "ab", 1); // typing: folds into version 1
+        save(&mut v, "abc", 30); // later: version 2
+        save(&mut v, "abc", 40); // no change: nothing new
+        let vs = lt_desk::versions(&v, "n").unwrap();
+        assert_eq!(vs.len(), 2);
+        assert_eq!((vs[1]["body"].as_str(), vs[0]["body"].as_str()), (Some("ab"), Some("abc")));
+        v.execute(DeskCmd::RestoreVersion { note_id: "n".into(), version: 1, at: at(50) }.into_command()).unwrap();
+        assert_eq!(lt_desk::notes(&v, "").unwrap()[0].body, "ab");
+        assert_eq!(lt_desk::versions(&v, "n").unwrap().len(), 3, "the replaced text stays in history");
+        // Delete hides; restore brings it back.
+        v.execute(DeskCmd::DeleteNote { id: "n".into() }.into_command()).unwrap();
+        assert!(lt_desk::notes(&v, "").unwrap().is_empty());
+        v.execute(DeskCmd::RestoreNote { id: "n".into() }.into_command()).unwrap();
+        assert_eq!(lt_desk::notes(&v, "pla").unwrap().len(), 1, "search finds it");
+    }
+
+    #[test]
+    fn one_task_table_feeds_list_board_and_calendar() {
+        let mut v = dv();
+        for (i, t) in ["Pay rent", "Call bank", "Renew passport"].iter().enumerate() {
+            v.execute(DeskCmd::SaveTask { id: format!("t{i}"), title: t.to_string(), notes: None, due_on: Some(d("2026-12-10")), note_id: None, at: at(i as i64) }.into_command()).unwrap();
+        }
+        assert!(v.execute(DeskCmd::SaveTask { id: "x".into(), title: " ".into(), notes: None, due_on: None, note_id: None, at: at(9) }.into_command()).is_err());
+        // Board: move "Renew passport" to the top of Doing, then to Done.
+        v.execute(DeskCmd::MoveTask { id: "t2".into(), status: "doing".into(), position: 0, at: at(10) }.into_command()).unwrap();
+        v.execute(DeskCmd::MoveTask { id: "t0".into(), status: "todo".into(), position: 5, at: at(11) }.into_command()).unwrap();
+        let ts = lt_desk::tasks(&v).unwrap();
+        let col = |s: &str| ts.iter().filter(|t| t.status == s).map(|t| (t.title.clone(), t.position)).collect::<Vec<_>>();
+        assert_eq!(col("doing"), [("Renew passport".to_string(), 0)]);
+        assert_eq!(col("todo"), [("Call bank".to_string(), 0), ("Pay rent".to_string(), 1)], "no gaps after moves");
+        v.execute(DeskCmd::MoveTask { id: "t2".into(), status: "done".into(), position: 0, at: at(12) }.into_command()).unwrap();
+        assert!(lt_desk::tasks(&v).unwrap().iter().find(|t| t.id == "t2").unwrap().done_at.is_some());
+        // Delete and undo.
+        v.execute(DeskCmd::DeleteTask { id: "t1".into() }.into_command()).unwrap();
+        assert_eq!(lt_desk::tasks(&v).unwrap().len(), 2);
+        v.execute(DeskCmd::RestoreTask { id: "t1".into() }.into_command()).unwrap();
+        assert_eq!(lt_desk::tasks(&v).unwrap().len(), 3);
+        // Export: Markdown plus a CSV.
+        v.execute(DeskCmd::SaveNote { id: "n".into(), title: "A/B notes".into(), body: "x".into(), folder: String::new(), at: at(0) }.into_command()).unwrap();
+        let dir = std::env::temp_dir().join(format!("lt-desk-{}", std::process::id()));
+        assert_eq!(lt_desk::export(&v, &dir).unwrap(), 2);
+        assert!(dir.join("A_B notes.md").exists() && dir.join("tasks.csv").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+// ---------------------------------------------------------------- review fixes (independent review, 2026-12-05)
+
+/// Send every event `from` made (its own device) to `to`.
+fn send(from: &Vault, to: &mut Vault, device: &str) {
+    for (_, e) in from.events_since(0).unwrap() {
+        if e.device_id == device {
+            to.apply_remote(e).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_lock_on_one_device_and_a_new_line_on_another_end_up_the_same_on_both() {
+    let mut a = vault();
+    account(&mut a, "chq", AccountKind::Chequing);
+    a.execute(MoneyCmd::AddTransaction { id: "pay".into(), account_id: "chq".into(), txn: txn("2026-01-05", 100_000, "PAYROLL", "p"), source_kind: "manual".into() }.into_command()).unwrap();
+    let mut b = Vault::open_in_memory("dev-b", features()).unwrap();
+    send(&a, &mut b, "dev-a");
+    // Offline: A adds a Jan 10 line, B reconciles January from its statement.
+    a.execute(MoneyCmd::AddTransaction { id: "late".into(), account_id: "chq".into(), txn: txn("2026-01-10", -2_000, "SHOP", "l"), source_kind: "manual".into() }.into_command()).unwrap();
+    b.execute(MoneyCmd::ReconcileAndLock { account_id: "chq".into(), through: d("2026-01-31"), balance: cad(100_000) }.into_command()).unwrap();
+    send(&a, &mut b, "dev-a");
+    send(&b, &mut a, "dev-b");
+    for v in [&a, &b] {
+        let n: i64 = v.conn().query_row("SELECT COUNT(*) FROM txn WHERE id='late'", [], |r| r.get(0)).unwrap();
+        let l: String = v.conn().query_row("SELECT through FROM period_lock WHERE account_id='chq'", [], |r| r.get(0)).unwrap();
+        assert_eq!((n, l.as_str()), (1, "2026-01-31"), "same on both devices");
+    }
+    // Here, the lock still holds for new changes.
+    assert!(a.execute(MoneyCmd::VoidTransaction { id: "late".into() }.into_command()).is_err());
+}
+
+#[test]
+fn invoice_numbers_travel_with_the_event_and_a_clash_is_never_silent() {
+    use lt_invoice::{Client, DraftInput, InvoiceCmd, LineInput, Profile};
+    let mut a = vault();
+    a.execute(CoreCmd::SetModule { module: "invoice".into(), enabled: true }.into_command()).unwrap();
+    a.execute(InvoiceCmd::SaveProfile { profile: Profile { id: "me".into(), name: "Me".into(), kind: "own".into(), address: None, tax_id: None, currency: "CAD".into(), prefix: String::new() } }.into_command()).unwrap();
+    a.execute(InvoiceCmd::SaveClient { client: Client { id: "c".into(), profile_id: "me".into(), name: "C".into(), email: None, address: None } }.into_command()).unwrap();
+    let dr = |id: &str| DraftInput { id: id.into(), profile_id: "me".into(), client_id: "c".into(), kind: "invoice".into(), issued_on: None, due_on: None, notes: None, lines: vec![LineInput { description: "x".into(), qty: "1".into(), unit_minor: 1_000, tax_bp: 0 }], recurrence: None, next_on: None };
+    a.execute(InvoiceCmd::SaveDraft { draft: dr("x") }.into_command()).unwrap();
+    a.execute(InvoiceCmd::SaveDraft { draft: dr("y") }.into_command()).unwrap();
+    let mut b = Vault::open_in_memory("dev-b", features()).unwrap();
+    send(&a, &mut b, "dev-a");
+    // Offline, each makes a different paper final; both pick INV-0001.
+    let fin = |v: &mut Vault, id: &str| { let n = lt_invoice::next_number(v, id).unwrap(); v.execute(InvoiceCmd::Finalize { id: id.into(), on: d("2026-12-05"), number: Some(n) }.into_command()).unwrap() };
+    fin(&mut a, "x");
+    fin(&mut b, "y");
+    send(&b, &mut a, "dev-b");
+    send(&a, &mut b, "dev-a");
+    for v in [&a, &b] {
+        let x: Option<String> = v.conn().query_row("SELECT number FROM inv_doc WHERE id='x'", [], |r| r.get(0)).unwrap();
+        let y: Option<String> = v.conn().query_row("SELECT number FROM inv_doc WHERE id='y'", [], |r| r.get(0)).unwrap();
+        assert_ne!(x, y, "never one number on two papers");
+    }
+    let x_on_a: Option<String> = a.conn().query_row("SELECT number FROM inv_doc WHERE id='x'", [], |r| r.get(0)).unwrap();
+    let x_on_b: Option<String> = b.conn().query_row("SELECT number FROM inv_doc WHERE id='x'", [], |r| r.get(0)).unwrap();
+    assert_eq!(x_on_a.as_deref(), Some("INV-0001"));
+    assert_eq!(x_on_b, None, "the clashing paper stays a draft on the other device and is reported");
+    // The next local paper skips past every number seen.
+    a.execute(InvoiceCmd::SaveDraft { draft: dr("z") }.into_command()).unwrap();
+    assert_eq!(lt_invoice::next_number(&a, "z").unwrap(), "INV-0002");
+}
+
+#[test]
+fn postponing_keeps_the_next_date_and_undo_leaves_later_edits_alone() {
+    use lt_household::{HouseholdCmd, Obligation};
+    let mut v = vault();
+    let due = |v: &Vault, id: &str| v.conn().query_row("SELECT due_on FROM obligation WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap();
+    for (id, day, rec) in [("m", "2026-01-31", "monthly"), ("w", "2026-01-05", "weekly")] {
+        v.execute(HouseholdCmd::AddObligation { obligation: Obligation { id: id.into(), title: id.into(), kind: "bill".into(), due_on: d(day), recurrence: Some(rec.into()), amount: None, linked_asset: None, document_id: None, source_clause: None } }.into_command()).unwrap();
+    }
+    v.execute(HouseholdCmd::PostponeObligation { id: "m".into(), to: d("2026-02-02") }.into_command()).unwrap();
+    v.execute(HouseholdCmd::CompleteObligation { id: "m".into() }.into_command()).unwrap();
+    assert_eq!(due(&v, "m"), "2026-02-28", "February's bill isn't lost");
+    v.execute(HouseholdCmd::PostponeObligation { id: "w".into(), to: d("2026-01-07") }.into_command()).unwrap();
+    v.execute(HouseholdCmd::SkipObligation { id: "w".into() }.into_command()).unwrap();
+    assert_eq!(due(&v, "w"), "2026-01-12", "back to Mondays");
+
+    // Undo of a rule run skips a line changed by hand afterwards.
+    account(&mut v, "visa", AccountKind::CreditCard);
+    category(&mut v, "Pets");
+    category(&mut v, "Gifts");
+    v.execute(MoneyCmd::ImportTransactions { account_id: "visa".into(), rows: vec![txn("2026-11-01", -1_000, "PETSMART 1", "a"), txn("2026-11-02", -2_000, "PETSMART 2", "b")], source_kind: "csv".into(), batch_id: "r".into(), statement: None }.into_command()).unwrap();
+    v.execute(MoneyCmd::SaveRule { rule: rule("pr", "PETSMART", "Pets") }.into_command()).unwrap();
+    v.execute(MoneyCmd::ApplyRule { id: "pr".into(), run_id: "run".into(), only_unset: false }.into_command()).unwrap();
+    v.execute(MoneyCmd::CategorizeTransaction { id: "r-1".into(), category_id: Some("Gifts".into()) }.into_command()).unwrap();
+    let out = v.execute(MoneyCmd::UndoRuleRun { run_id: "run".into() }.into_command()).unwrap();
+    assert_eq!(out.inserted, 1);
+    let cat = |id: &str| v.conn().query_row("SELECT category_id FROM txn WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).unwrap();
+    assert_eq!(cat("r-1").as_deref(), Some("Gifts"), "your later choice stays");
+    assert_ne!(cat("r-0").as_deref(), Some("Pets"));
+}
+
+#[test]
+fn split_lines_reach_the_other_reports() {
+    let mut v = vault();
+    account(&mut v, "visa", AccountKind::CreditCard);
+    category(&mut v, "Household");
+    v.execute(MoneyCmd::ImportTransactions { account_id: "visa".into(), rows: vec![txn("2026-11-03", -10_000, "SHOPPERS DRUG MART", "s")], source_kind: "csv".into(), batch_id: "b".into(), statement: None }.into_command()).unwrap();
+    let med: String = v.conn().query_row("SELECT id FROM category WHERE name='Medical'", [], |r| r.get(0)).unwrap_or_else(|_| { category(&mut v, "Medical"); "Medical".into() });
+    v.execute(MoneyCmd::SplitTransaction { id: "b-0".into(), parts: vec![part(&med, -8_000), part("Household", -2_000)] }.into_command()).unwrap();
+    // Health check: a split line with every part sorted isn't "uncategorized".
+    let unc: i64 = v.conn().query_row("SELECT COUNT(DISTINCT id) FROM txn_line WHERE category_id IS NULL AND status!='void'", [], |r| r.get(0)).unwrap();
+    assert_eq!(unc, 0);
+    // One shop visit, not two.
+    let m = lt_money::spending::merchants(&v, d("2026-11-01"), d("2026-11-30"), Currency::CAD, 10).unwrap();
+    assert_eq!(m.len(), 1);
+    assert_eq!(serde_json::to_value(&m[0]).unwrap()["count"], 1);
 }

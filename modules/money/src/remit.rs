@@ -58,7 +58,7 @@ pub fn remittance(v: &Vault, year: i32, base: Currency, rates: &[FxRate]) -> Res
     let al = crate::spending::aliases(v)?;
     let mut st = v.conn().prepare(
         "SELECT x.id,x.posted_on,x.amount_minor,COALESCE(x.counterparty,x.memo,''),d.received_minor,d.received_currency,d.fee_minor,d.recipient
-         FROM txn x JOIN category c ON c.id=x.category_id LEFT JOIN remit_detail d ON d.txn_id=x.id
+         FROM txn_line x JOIN category c ON c.id=x.category_id LEFT JOIN remit_detail d ON d.txn_id=x.id
          WHERE c.name=?1 AND x.status!='void' AND x.currency=?2 ORDER BY x.posted_on DESC",
     )?;
     type Row = (String, String, i64, String, Option<i64>, Option<String>, Option<i64>, Option<String>);

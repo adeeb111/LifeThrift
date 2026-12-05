@@ -24,6 +24,82 @@ pub enum QuoteError {
     Network(String),
     #[error("host not allowed: {0}")]
     NotAllowed(String),
+    #[error("{0} is turned off in Online services")]
+    Off(&'static str),
+}
+
+/// Every place LifeThrift can talk to, each with its own switch (IDEA-014).
+/// `get` is the only way out of the app; it checks the switch before anything is sent.
+pub mod online {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Service {
+        /// Stock and fund prices, with your own key.
+        Prices,
+        /// Bank of Canada exchange rates.
+        ExchangeRates,
+    }
+
+    impl Service {
+        pub const ALL: [Service; 2] = [Service::Prices, Service::ExchangeRates];
+        pub fn key(self) -> &'static str {
+            match self {
+                Service::Prices => "prices",
+                Service::ExchangeRates => "exchange_rates",
+            }
+        }
+        pub fn label(self) -> &'static str {
+            match self {
+                Service::Prices => "Prices",
+                Service::ExchangeRates => "Exchange rates",
+            }
+        }
+        /// Where it goes and what it sends, in plain words.
+        pub fn sends(self) -> &'static str {
+            match self {
+                Service::Prices => "The symbols you watch and your price-service key. Nothing about your money.",
+                Service::ExchangeRates => "A request for today's rate. No key, nothing about you.",
+            }
+        }
+        pub fn hosts(self) -> &'static [&'static str] {
+            match self {
+                Service::Prices => &["financialmodelingprep.com", "finnhub.io", "api.twelvedata.com"],
+                Service::ExchangeRates => &["www.bankofcanada.ca"],
+            }
+        }
+        pub fn from_key(k: &str) -> Option<Service> {
+            Service::ALL.into_iter().find(|s| s.key() == k)
+        }
+        fn flag(self) -> &'static AtomicBool {
+            match self {
+                Service::Prices => &PRICES,
+                Service::ExchangeRates => &FX,
+            }
+        }
+    }
+
+    // Both need a step from you first (a key, or the "Update rates" button).
+    static PRICES: AtomicBool = AtomicBool::new(true);
+    static FX: AtomicBool = AtomicBool::new(true);
+    /// Requests that actually left the app (for the "nothing goes out" check).
+    static SENT: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn set(s: Service, on: bool) {
+        s.flag().store(on, Ordering::SeqCst);
+    }
+    pub fn is_on(s: Service) -> bool {
+        s.flag().load(Ordering::SeqCst)
+    }
+    pub fn for_host(host: &str) -> Option<Service> {
+        Service::ALL.into_iter().find(|s| s.hosts().contains(&host))
+    }
+    pub fn sent() -> usize {
+        SENT.load(Ordering::SeqCst)
+    }
+    pub(crate) fn count() {
+        SENT.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 pub type Result<T> = std::result::Result<T, QuoteError>;
@@ -220,6 +296,12 @@ pub fn get(u: &str) -> Result<String> {
     if !ALLOWED_HOSTS.contains(&host) {
         return Err(QuoteError::NotAllowed(host.into()));
     }
+    match online::for_host(host) {
+        Some(svc) if online::is_on(svc) => {}
+        Some(svc) => return Err(QuoteError::Off(svc.label())),
+        None => return Err(QuoteError::NotAllowed(host.into())),
+    }
+    online::count();
     let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).redirects(0).build();
     match agent.get(u).set("User-Agent", "LifeThrift").call() {
         Ok(r) => {
@@ -357,6 +439,9 @@ impl Pacer {
 
 /// Refresh a list. Picks the first configured service that covers each symbol and has room.
 pub fn refresh(symbols: &[String], keys: &[(Provider, String)], pace: &Pace, pacer: &mut Pacer, now: DateTime<Utc>) -> (Vec<Quote>, Vec<(String, String)>) {
+    if !online::is_on(online::Service::Prices) {
+        return (vec![], vec![]);
+    }
     let mut got = vec![];
     let mut problems = vec![];
     let mut dead_providers: Vec<Provider> = vec![];
