@@ -750,7 +750,7 @@ fn goals_use_real_balances_and_are_set_aside_from_spending_money() {
     imp(&mut v, "hisa", vec![txn("2026-12-01", 250_000, "TRANSFER IN", "h")], "s");
     imp(&mut v, "visa", vec![txn("2026-12-02", -40_000, "AIR CANADA", "v")], "v");
 
-    v.execute(MoneyCmd::SaveGoal { id: "trip".into(), name: "Dhaka trip".into(), target: cad(1_000_000), by: Some(d("2027-06-01")), account_ids: vec!["hisa".into()] }.into_command()).unwrap();
+    v.execute(MoneyCmd::SaveGoal { id: "trip".into(), name: "Summer trip".into(), target: cad(1_000_000), by: Some(d("2027-06-01")), account_ids: vec!["hisa".into()] }.into_command()).unwrap();
     assert!(v.execute(MoneyCmd::SaveGoal { id: "car".into(), name: "Car".into(), target: cad(500_000), by: None, account_ids: vec!["hisa".into()] }.into_command()).is_err(), "an account counts toward one goal");
 
     let today = d("2026-12-05");

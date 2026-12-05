@@ -29,7 +29,7 @@ pub struct Profile {
     #[serde(default)]
     pub tax_id: Option<String>,
     pub currency: String,
-    /// Put before numbers, e.g. "AK-".
+    /// Put before numbers, e.g. "AB-".
     #[serde(default)]
     pub prefix: String,
     /// Days to pay; sets the due date when none is given.
