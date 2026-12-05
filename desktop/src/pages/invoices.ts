@@ -73,7 +73,7 @@ async function editBook(b: any | null, done: () => void) {
   const address = h("textarea", { rows: 3 }, b?.address ?? "") as HTMLTextAreaElement;
   const taxId = h("input", { value: b?.tax_id ?? "", placeholder: "123456789RT0001 (once registered)" }) as HTMLInputElement;
   const cur = h("input", { value: b?.currency ?? "CAD", maxlength: 3, style: "text-transform:uppercase" }) as HTMLInputElement;
-  const prefix = h("input", { value: b?.prefix ?? "", placeholder: "optional, e.g. AK-" }) as HTMLInputElement;
+  const prefix = h("input", { value: b?.prefix ?? "", placeholder: "optional, e.g. AB-" }) as HTMLInputElement;
   const terms = h("input", { inputmode: "numeric", value: String(b?.terms_days ?? 30) }) as HTMLInputElement;
   // Only one device numbers a business's papers, so two devices never use the same number.
   const numbering = b && !b.numbered_here ? h("div", { class: "row small" }, icon("info"), h("span", { class: "grow" }, "Papers for this business are numbered on your other device."),
