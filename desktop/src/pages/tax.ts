@@ -26,7 +26,7 @@ export default async function tax(root: HTMLElement) {
     const filed = d.filed ? h("div", { class: "note", style: "margin-bottom:12px" }, icon("check"), `${d.year.year} return filed ${d.filed.on}`) : null;
     body.replaceChildren(...(filed ? [filed] : []),tab === "refund" ? refund(d, redo) : tab === "room" ? await room(d, redo) : slips(d, redo));
     body.append(d.year.estimate.year_supported
-      ? h("div", { class: "small muted", style: "margin-top:12px" }, `Estimate from ${d.year.estimate.tables_year} CRA and Ontario numbers. Not tax advice; your return decides.`)
+      ? h("div", { class: "small muted", style: "margin-top:12px" }, `Estimate from ${d.year.estimate.tables_year} CRA and Ontario numbers. Not included: foreign tax credit, spouse, age, tuition, disability and pension amounts, carry-forwards. Not tax advice; your return decides.`)
       : h("div", { class: "note warn", style: "margin-top:12px" }, icon("alert"), `No published numbers for ${d.year.year} in LifeThrift yet (2025 and 2026 only), so no estimate.`));
   } catch (e) { body.replaceChildren(h("div", { class: "note warn" }, icon("alert"), String(e))); }
 }
@@ -38,13 +38,16 @@ function refund(d: any, redo: () => void): HTMLElement {
   const head = h("div", { class: "card" },
     h("div", { class: "plan-head" },
       h("div", {}, h("div", { class: "k" }, `${y.year} return · file by ${shortDate(y.filing_deadline)}`),
-        h("div", { class: `big-num ${good ? "good" : "bad"}` }, good ? `+${$(e.refund)} back` : `${$(-e.refund)} to pay`)),
+        // Without a T4 there's no tax paid or CPP/EI to count: a figure here would only look real.
+        y.input.employment
+          ? h("div", { class: `big-num ${good ? "good" : "bad"}` }, good ? `+${$(e.refund)} back` : `${$(-e.refund)} to pay`)
+          : h("button", { class: "btn primary", style: "margin-top:6px", onclick: () => go("inputs") }, icon("file"), "Add your T4 to see a refund")),
       h("div", { class: "grow" }),
-      h("div", {}, h("div", { class: "k" }, "Next $100 earned"), h("b", {}, `$${Math.round(e.marginal_bp / 100)} tax`)),
+      h("div", {}, h("div", { class: "k" }, "Tax on next $100 of income"), h("b", {}, `$${Math.round(e.marginal_bp / 100)}`)),
       h("div", {}, h("div", { class: "k" }, "Average rate"), h("b", {}, `${(e.average_bp / 100).toFixed(1)}%`))),
     steps([
       { label: "Income", value: e.total_income, kind: "base" },
-      { label: "− Deductions", value: deductions, kind: "minus", note: "RRSP, FHSA, union dues, childcare" },
+      { label: "− Deductions", value: deductions, kind: "minus", note: "RRSP, FHSA, union dues, childcare, enhanced CPP" },
       { label: "Taxed on", value: e.taxable_income, kind: "result" },
       { label: "Tax after credits", value: e.total_tax, kind: "result" },
       { label: "Already taken off pay", value: e.paid, kind: "base" },
@@ -62,12 +65,14 @@ function refund(d: any, redo: () => void): HTMLElement {
       h("div", {}, h("div", {}, t.title), h("div", { class: "small muted" }, t.detail)),
       t.value ? h("span", { class: "v" }, `+${$(t.value.minor)}`) : null))) : empty("Nothing to add right now"));
 
-  return h("div", { class: "grid" }, head, h("div", { class: "grid g2" }, whatIf(y), tips), brackets, slipForm(y, redo));
+  const rrspRoom = d.rooms.find((r: any) => r.plan === "rrsp" && r.set_up && r.deadline_for === y.year);
+  return h("div", { class: "grid" }, head, h("div", { class: "grid g2" }, whatIf(y, rrspRoom ? Math.max(0, rrspRoom.available.minor) : null), tips), brackets, slipForm(y, redo));
 }
 
 /** Drag to see what an RRSP contribution does to the refund. */
-function whatIf(y: any): HTMLElement {
-  const max = 20000;
+function whatIf(y: any, roomMinor: number | null): HTMLElement {
+  // Only room you have is deductible: past it, extra isn't deducted (and over $2,000 costs 1% a month).
+  const max = roomMinor === null ? 20000 : Math.floor(roomMinor / 100 / 500) * 500;
   const slider = h("input", { type: "range", min: "0", max: String(max), step: "500", value: "0", "aria-label": "Extra RRSP contribution" }) as HTMLInputElement;
   const out = h("div", { class: "big-num good" }, "+$0");
   const label = h("div", { class: "small muted" }, "Put $0 more in your RRSP");
@@ -83,7 +88,8 @@ function whatIf(y: any): HTMLElement {
   };
   slider.addEventListener("input", run);
   return card("What if", "sliders", label, slider, out, h("div", { class: "small muted" }, "more back on your refund"),
-    explain("info", "An RRSP contribution is taxed later, when you take it out, usually at a lower rate in retirement."));
+    roomMinor === null ? h("div", { class: "small muted" }, icon("info"), " Add your RRSP limit (Notice of Assessment) to cap this at your room.") : h("div", { class: "small muted" }, `Up to your room: ${$(roomMinor)}`),
+    explain("info", "An RRSP contribution is taxed later, when you take it out, often at a lower rate in retirement."));
 }
 
 function slipForm(y: any, _redo: () => void): HTMLElement {
@@ -92,6 +98,9 @@ function slipForm(y: any, _redo: () => void): HTMLElement {
   const auto = new Set(y.filled.map((f: any) => f.field));
   return card("Numbers used", "file",
     h("div", { class: "grid g3" }, ...show.map(([k, l]) => h("div", {}, h("div", { class: "small muted" }, l), h("b", {}, i[k] ? $(i[k]) : "—"), auto.has(k) ? h("span", { class: "tag", style: "margin-left:6px" }, "from records") : null))),
+    y.rrsp_carried?.minor > 0 ? h("div", { class: "note warn", style: "margin-top:8px" }, icon("info"), `${$(y.rrsp_carried.minor)} of RRSP contributions is over your deduction limit: not deducted this year, carried forward.`) : null,
+    ...(y.unconfirmed?.length ? [h("div", { class: "small muted", style: "margin-top:10px" }, "Found in your records, not counted until you enter them from slips or receipts:"),
+      ...y.unconfirmed.map((u: any) => h("div", { class: "row small" }, icon("help"), h("span", { class: "grow" }, u.from), h("b", {}, $(u.amount.minor))))] : []),
     h("button", { class: "btn", style: "margin-top:10px", onclick: () => go("inputs") }, icon("edit"), "Edit in My numbers"));
 }
 

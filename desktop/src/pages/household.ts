@@ -62,14 +62,17 @@ async function addDate(done: () => void) {
   const due = h("input", { type: "date", value: isoToday() });
   const rep = h("select", {}, h("option", { value: "" }, "Once"), ...["weekly", "biweekly", "monthly", "quarterly", "yearly"].map((r) => h("option", { value: r }, r)));
   const value = h("input", { placeholder: "optional", inputmode: "decimal" });
-  await modal("Date to remember", h("div", { class: "grid g2" }, field("What", title), field("Kind", kind), field("Due", due), field("Repeats", rep), field("Amount", value)),
+  const cats: any[] = await call("categories");
+  // A bill's category stops "money you have" counting it twice when that category has a budget.
+  const cat = h("select", {}, h("option", { value: "" }, "—"), ...cats.filter((c) => c.kind === "expense").map((c) => h("option", { value: c.id }, c.name))) as HTMLSelectElement;
+  await modal("Date to remember", h("div", { class: "grid g2" }, field("What", title), field("Kind", kind), field("Due", due), field("Repeats", rep), field("Amount", value), field("Category (bills)", cat)),
     [{ label: "Save", primary: true, run: async () => {
       if (!title.value.trim()) { toast("Name it", true); return false; }
       const cur = (await call("settings_get")).currency ?? "CAD";
       const m = value.value ? toMinor(value.value, cur) : null;
       if (value.value && m === null) { toast("Amount: type a number like 42.50", true); return false; }
       await exec("household", { cmd: "add_obligation", obligation: { id: crypto.randomUUID(), title: title.value.trim(), kind: kind.value, due_on: due.value, recurrence: rep.value || null,
-        amount: m !== null ? { minor: Math.abs(m), currency: cur } : null, linked_asset: null, document_id: null, source_clause: null } });
+        amount: m !== null ? { minor: Math.abs(m), currency: cur } : null, linked_asset: null, document_id: null, source_clause: null, category_id: cat.value || null } });
       done();
     } }]);
 }

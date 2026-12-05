@@ -120,7 +120,7 @@ impl Feature for TaxFeature {
     }
 
     fn apply(&self, tx: &Transaction, cmd: &Command) -> Result<Outcome> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = lt_core::event_time();
         match cmd.parse::<TaxCmd>()? {
             TaxCmd::SetRoom { plan, year, room, unused, source } => {
                 tx.execute(

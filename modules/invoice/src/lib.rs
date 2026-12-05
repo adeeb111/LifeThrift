@@ -32,6 +32,13 @@ pub struct Profile {
     /// Put before numbers, e.g. "AK-".
     #[serde(default)]
     pub prefix: String,
+    /// Days to pay; sets the due date when none is given.
+    #[serde(default = "thirty")]
+    pub terms_days: i64,
+}
+
+fn thirty() -> i64 {
+    30
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +102,10 @@ pub enum InvoiceCmd {
     RemovePayment { id: Id },
     /// Make the drafts that templates have due on or before `today`.
     MakeRecurringDrafts { today: NaiveDate },
+    /// Number this business's papers on this device from now on.
+    TakeNumbering { profile_id: Id },
+    /// Money given back to the client after a credit note (shows as a negative payment).
+    RecordRefund { id: Id, doc_id: Id, paid_on: NaiveDate, amount: Money, #[serde(default)] txn_id: Option<Id> },
 }
 
 impl InvoiceCmd {
@@ -231,6 +242,89 @@ fn prefix_for(kind: &str) -> &'static str {
     }
 }
 
+/// A payment from the client (or, `refund`, money given back after a credit note).
+/// Refunds are stored as negative amounts.
+fn record_money(tx: &Transaction, id: &str, doc_id: &str, paid_on: NaiveDate, amount: Money, txn_id: Option<Id>, refund: bool) -> Result<()> {
+    let r = doc(tx, doc_id)?;
+    let replay = lt_core::replaying();
+    if !replay && (r.kind != "invoice" || r.status != "final") {
+        return bad("payments go on final invoices");
+    }
+    if amount.currency.code() != r.currency {
+        return bad("payment currency differs from the invoice");
+    }
+    if amount.minor <= 0 {
+        return bad("enter an amount above zero");
+    }
+    let (paid, credited) = settled(tx, doc_id)?;
+    let owed = r.total - paid - credited;
+    if !replay && !refund && amount.minor > owed {
+        return bad(&format!("that's more than the {} still owed", Money::from_minor(owed.max(0), amount.currency)));
+    }
+    if !replay && refund && amount.minor > -owed {
+        return bad(&format!("you owe this client {} at most", Money::from_minor((-owed).max(0), amount.currency)));
+    }
+    let mut link = txn_id;
+    if let Some(t) = link.clone() {
+        if !replay {
+            // A deposit for a payment, a withdrawal for a refund; same currency; not used yet.
+            let line: Option<(i64, String)> = tx.query_row("SELECT amount_minor, currency FROM txn WHERE id=?1 AND status!='void'", params![t], |x| Ok((x.get(0)?, x.get(1)?))).optional()?;
+            match line {
+                None => return Err(CoreError::NotFound("bank line".into())),
+                Some((a, c)) if c != r.currency || (a > 0) == refund => return bad(if refund { "pick money going out, in the invoice's currency" } else { "pick a deposit in the invoice's currency" }),
+                Some((a, _)) if a.abs() < amount.minor => return bad("the amount is more than that bank line"),
+                _ => {}
+            }
+        }
+        if let Some(holder) = tx.query_row("SELECT id FROM inv_payment WHERE txn_id=?1", params![t], |x| x.get::<_, String>(0)).optional()? {
+            if !replay {
+                return bad("that bank line already pays another invoice");
+            }
+            // Linked on two devices at once: the payment with the smaller id keeps the bank line, everywhere.
+            if holder.as_str() < id {
+                link = None;
+            } else {
+                tx.execute("UPDATE inv_payment SET txn_id=NULL WHERE id=?1", params![holder])?;
+            }
+        }
+    }
+    let signed = if refund { -amount.minor } else { amount.minor };
+    tx.execute(
+        "INSERT INTO inv_payment(id,doc_id,paid_on,amount_minor,txn_id,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![id, doc_id, paid_on.to_string(), signed, link, now()],
+    )?;
+    if let (Some(t), false) = (&link, refund) {
+        split_tax_out(tx, doc_id, t, amount.minor)?;
+    }
+    Ok(())
+}
+
+/// GST/HST you collect isn't your income: when a deposit pays a taxed invoice in full, file
+/// its tax share under "GST/HST collected" (a transfer, not income) and the rest as business income.
+fn split_tax_out(tx: &Transaction, doc_id: &str, txn_id: &str, paid: i64) -> Result<()> {
+    let (total, tax): (i64, i64) = tx.query_row("SELECT total_minor, tax_minor FROM inv_doc WHERE id=?1", params![doc_id], |x| Ok((x.get(0)?, x.get(1)?)))?;
+    let line: Option<(i64, Option<String>)> = tx.query_row("SELECT amount_minor, transfer_group FROM txn WHERE id=?1", params![txn_id], |x| Ok((x.get(0)?, x.get(1)?))).optional()?;
+    let split: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM txn_split WHERE txn_id=?1)", params![txn_id], |x| x.get(0))?;
+    let Some((amt, None)) = line else { return Ok(()) };
+    if tax <= 0 || total <= 0 || split || amt != paid {
+        return Ok(());
+    }
+    let tax_part = round(Decimal::from(paid) * Decimal::from(tax) / Decimal::from(total));
+    if tax_part <= 0 || tax_part >= paid {
+        return Ok(());
+    }
+    let cat = |id: &str, name: &str, kind: &str| -> Result<String> {
+        tx.execute("INSERT OR IGNORE INTO category(id,name,kind) SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM category WHERE name=?2)", params![id, name, kind])?;
+        Ok(tx.query_row("SELECT id FROM category WHERE name=?1", params![name], |x| x.get(0))?)
+    };
+    let income = cat("cat-business-income", "Business income", "income")?;
+    let hst = cat("cat-gst-hst-collected", "GST/HST collected", "transfer")?;
+    tx.execute("INSERT INTO txn_split(txn_id,seq,category_id,amount_minor,memo) VALUES(?1,1,?2,?3,'Invoice, before tax')", params![txn_id, income, paid - tax_part])?;
+    tx.execute("INSERT INTO txn_split(txn_id,seq,category_id,amount_minor,memo) VALUES(?1,2,?2,?3,'GST/HST to remit')", params![txn_id, hst, tax_part])?;
+    tx.execute("UPDATE txn SET category_id=NULL WHERE id=?1", params![txn_id])?;
+    Ok(())
+}
+
 pub struct InvoiceFeature;
 
 impl Feature for InvoiceFeature {
@@ -291,7 +385,7 @@ impl Feature for InvoiceFeature {
                 }
                 Ok(())
             }
-            InvoiceCmd::RecordPayment { amount, .. } if amount.minor <= 0 => bad("a payment is more than zero"),
+            InvoiceCmd::RecordPayment { amount, .. } | InvoiceCmd::RecordRefund { amount, .. } if amount.minor <= 0 => bad("enter an amount above zero"),
             _ => Ok(()),
         }
     }
@@ -305,11 +399,20 @@ impl Feature for InvoiceFeature {
                 if used && old_cur.is_some_and(|c| c != p.currency) {
                     return bad("this business has final invoices; its currency can't change");
                 }
+                if !(0..=365).contains(&p.terms_days) {
+                    return bad("payment terms: 0 to 365 days");
+                }
+                // The device that adds the business numbers its papers (TakeNumbering moves it).
                 tx.execute(
-                    "INSERT INTO inv_profile(id,name,kind,address,tax_id,currency,prefix,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-                     ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,address=excluded.address,tax_id=excluded.tax_id,currency=excluded.currency,prefix=excluded.prefix",
-                    params![p.id, p.name.trim(), p.kind, p.address, p.tax_id, p.currency, p.prefix.trim(), now()],
+                    "INSERT INTO inv_profile(id,name,kind,address,tax_id,currency,prefix,terms_days,numbered_on,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                     ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,address=excluded.address,tax_id=excluded.tax_id,currency=excluded.currency,prefix=excluded.prefix,terms_days=excluded.terms_days",
+                    params![p.id, p.name.trim(), p.kind, p.address, p.tax_id.as_deref().map(str::trim).filter(|t| !t.is_empty()), p.currency, p.prefix.trim(), p.terms_days, lt_core::event_device(), now()],
                 )?;
+            }
+            InvoiceCmd::TakeNumbering { profile_id } => {
+                if tx.execute("UPDATE inv_profile SET numbered_on=?2 WHERE id=?1", params![profile_id, lt_core::event_device()])? == 0 {
+                    return Err(CoreError::NotFound("business profile".into()));
+                }
             }
             InvoiceCmd::SaveClient { client: c } => {
                 let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM inv_profile WHERE id=?1)", params![c.profile_id], |r| r.get(0))?;
@@ -341,6 +444,10 @@ impl Feature for InvoiceFeature {
                 let status = if d.recurrence.is_some() { "template" } else { "draft" };
                 if let Some(old) = tx.query_row("SELECT status, kind FROM inv_doc WHERE id=?1", params![d.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional()? {
                     if old.0 == "final" {
+                        if lt_core::replaying() {
+                            // Made final on this device meanwhile: final wins everywhere.
+                            return Ok(out);
+                        }
                         return bad("a final paper can't change; make a credit note");
                     }
                     if old.1 == "credit" {
@@ -358,8 +465,14 @@ impl Feature for InvoiceFeature {
                 write_lines(tx, &d.id, &d.lines)?;
             }
             InvoiceCmd::DeleteDraft { id } => {
-                let r = doc(tx, &id)?;
+                let r = match doc(tx, &id) {
+                    Err(CoreError::NotFound(_)) if lt_core::replaying() => return Ok(out),
+                    x => x?,
+                };
                 if r.status == "final" {
+                    if lt_core::replaying() {
+                        return Ok(out);
+                    }
                     return bad("a final paper can't be deleted; make a credit note");
                 }
                 tx.execute("DELETE FROM inv_line WHERE doc_id=?1", params![id])?;
@@ -377,6 +490,19 @@ impl Feature for InvoiceFeature {
                 }
                 if !replay && r.kind != "credit" && r.total <= 0 {
                     return bad("the total must be more than zero");
+                }
+                let (numbered_on, tax_id, terms): (Option<String>, Option<String>, i64) = tx.query_row(
+                    "SELECT numbered_on, tax_id, terms_days FROM inv_profile WHERE id=?1",
+                    params![r.profile_id],
+                    |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
+                )?;
+                if !replay && numbered_on.as_deref().is_some_and(|d| d != lt_core::event_device()) {
+                    return bad("this business's papers are numbered on your other device: make it final there, or move numbering here in Business");
+                }
+                // CRA: charging GST/HST comes with registration, and the number must be on the invoice.
+                let taxed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM inv_line WHERE doc_id=?1 AND tax_bp>0)", params![id], |x| x.get(0))?;
+                if !replay && taxed && r.kind != "credit" && tax_id.is_none() {
+                    return bad("this paper charges tax: add your GST/HST registration number in Business first (or set tax to 0% if you're not registered)");
                 }
                 if !replay && r.kind == "credit" {
                     let inv = r.from_doc.clone().ok_or_else(|| CoreError::Invalid("credit note without an invoice".into()))?;
@@ -409,9 +535,12 @@ impl Feature for InvoiceFeature {
                     "INSERT INTO inv_counter(profile_id,kind,next) VALUES(?1,?2,?3) ON CONFLICT(profile_id,kind) DO UPDATE SET next=MAX(next, excluded.next)",
                     params![r.profile_id, r.kind, used.max(next - 1) + 1],
                 )?;
+                // No due date given: issue date plus the business's payment terms.
+                let issued: String = tx.query_row("SELECT COALESCE(issued_on, ?2) FROM inv_doc WHERE id=?1", params![id, on.to_string()], |x| x.get(0))?;
+                let default_due = NaiveDate::parse_from_str(&issued, "%Y-%m-%d").map(|d| (d + chrono::Duration::days(terms)).to_string()).unwrap_or(issued.clone());
                 tx.execute(
-                    "UPDATE inv_doc SET status='final', number=?2, issued_on=COALESCE(issued_on, ?3) WHERE id=?1",
-                    params![id, number, on.to_string()],
+                    "UPDATE inv_doc SET status='final', number=?2, issued_on=?3, due_on=CASE WHEN kind='invoice' THEN COALESCE(due_on, ?4) ELSE due_on END WHERE id=?1",
+                    params![id, number, issued, default_due],
                 )?;
                 out.message = Some(number);
             }
@@ -420,8 +549,12 @@ impl Feature for InvoiceFeature {
                 if q.kind != "quote" {
                     return bad("only a quote converts to an invoice");
                 }
+                let replay = lt_core::replaying();
+                if !replay && q.status != "final" {
+                    return bad("make the quote final first");
+                }
                 let done: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM inv_doc WHERE from_doc=?1 AND kind='invoice')", params![quote_id], |r| r.get(0))?;
-                if done {
+                if done && !replay {
                     return bad("this quote is already an invoice");
                 }
                 let notes: Option<String> = tx.query_row("SELECT notes FROM inv_doc WHERE id=?1", params![quote_id], |r| r.get(0))?;
@@ -429,6 +562,8 @@ impl Feature for InvoiceFeature {
                     "INSERT INTO inv_doc(id,profile_id,client_id,kind,status,currency,notes,from_doc,created_at) VALUES(?1,?2,?3,'invoice','draft',?4,?5,?6,?7)",
                     params![new_id, q.profile_id, q.client_id, q.currency, notes, quote_id, now()],
                 )?;
+                // Keep the quote's due date if it had one.
+                tx.execute("UPDATE inv_doc SET due_on=(SELECT due_on FROM inv_doc WHERE id=?2) WHERE id=?1", params![new_id, quote_id])?;
                 let lines = lines_of(tx, &quote_id)?;
                 write_lines(tx, &new_id, &lines)?;
             }
@@ -447,41 +582,16 @@ impl Feature for InvoiceFeature {
                 )?;
                 let (sub, tax) = write_lines(tx, &new_id, &lines)?;
                 let (_, credited) = settled(tx, &invoice_id)?;
-                if sub + tax <= 0 || credited + sub + tax > inv.total {
+                if !lt_core::replaying() && (sub + tax <= 0 || credited + sub + tax > inv.total) {
                     return bad("a credit note is more than zero and no more than what's left of the invoice");
                 }
             }
             InvoiceCmd::RecordPayment { id, doc_id, paid_on, amount, txn_id } => {
-                let r = doc(tx, &doc_id)?;
-                let replay = lt_core::replaying();
-                if !replay && (r.kind != "invoice" || r.status != "final") {
-                    return bad("payments go on final invoices");
-                }
-                if amount.currency.code() != r.currency {
-                    return bad("payment currency differs from the invoice");
-                }
-                let (paid, credited) = settled(tx, &doc_id)?;
-                if !replay && paid + credited + amount.minor > r.total {
-                    return bad(&format!("that's more than the {} still owed", Money::from_minor(r.total - paid - credited, amount.currency)));
-                }
-                if let Some(t) = txn_id.as_ref().filter(|_| !replay) {
-                    // The bank line must be money in, same currency, and not already used.
-                    let line: Option<(i64, String)> = tx.query_row("SELECT amount_minor, currency FROM txn WHERE id=?1 AND status!='void'", params![t], |x| Ok((x.get(0)?, x.get(1)?))).optional()?;
-                    match line {
-                        None => return Err(CoreError::NotFound("bank line".into())),
-                        Some((a, c)) if a <= 0 || c != r.currency => return bad("pick a deposit in the invoice's currency"),
-                        Some((a, _)) if a < amount.minor => return bad("the payment is more than that deposit"),
-                        _ => {}
-                    }
-                }
-                tx.execute(
-                    "INSERT INTO inv_payment(id,doc_id,paid_on,amount_minor,txn_id,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-                    params![id, doc_id, paid_on.to_string(), amount.minor, txn_id, now()],
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => CoreError::Invalid("that bank line already pays another invoice".into()),
-                    e => e.into(),
-                })?;
+                record_money(tx, &id, &doc_id, paid_on, amount, txn_id, false)?;
+                out.inserted = 1;
+            }
+            InvoiceCmd::RecordRefund { id, doc_id, paid_on, amount, txn_id } => {
+                record_money(tx, &id, &doc_id, paid_on, amount, txn_id, true)?;
                 out.inserted = 1;
             }
             InvoiceCmd::RemovePayment { id } => {
@@ -542,8 +652,10 @@ pub struct DocSummary {
     pub total: Money,
     pub paid: Money,
     pub credited: Money,
-    /// What's still owed (final invoices only).
+    /// What's still owed (final invoices only). Negative = you owe the client a refund.
     pub owed: Money,
+    pub subtotal: Money,
+    pub tax: Money,
     /// draft, template, open, part_paid, paid, overdue, credited, quote, credit
     pub state: String,
     pub recurrence: Option<String>,
@@ -554,7 +666,8 @@ pub fn docs(v: &lt_core::Vault, profile_id: Option<&str>, today: NaiveDate) -> R
     let mut st = v.conn().prepare(
         "SELECT d.id,d.profile_id,c.name,d.kind,d.status,d.number,d.issued_on,d.due_on,d.total_minor,d.currency,d.recurrence,d.next_on,
                 (SELECT COALESCE(SUM(amount_minor),0) FROM inv_payment p WHERE p.doc_id=d.id),
-                (SELECT COALESCE(SUM(total_minor),0) FROM inv_doc x WHERE x.kind='credit' AND x.status='final' AND x.from_doc=d.id)
+                (SELECT COALESCE(SUM(total_minor),0) FROM inv_doc x WHERE x.kind='credit' AND x.status='final' AND x.from_doc=d.id),
+                d.subtotal_minor, d.tax_minor
          FROM inv_doc d JOIN inv_client c ON c.id=d.client_id
          WHERE (?1 IS NULL OR d.profile_id=?1)
          ORDER BY CASE d.status WHEN 'draft' THEN 0 WHEN 'template' THEN 1 ELSE 2 END, COALESCE(d.issued_on, d.created_at) DESC",
@@ -564,12 +677,14 @@ pub fn docs(v: &lt_core::Vault, profile_id: Option<&str>, today: NaiveDate) -> R
         let (total, paid, credited): (i64, i64, i64) = (r.get(8)?, r.get(12)?, r.get(13)?);
         let (kind, status): (String, String) = (r.get(3)?, r.get(4)?);
         let due: Option<String> = r.get(7)?;
-        let owed = if kind == "invoice" && status == "final" { (total - paid - credited).max(0) } else { 0 };
+        // Negative: you owe the client (a credit note after they paid).
+        let owed = if kind == "invoice" && status == "final" { total - paid - credited } else { 0 };
         let state = match (kind.as_str(), status.as_str()) {
             (_, "draft") => "draft",
             (_, "template") => "template",
             ("quote", _) => "quote",
             ("credit", _) => "credit",
+            _ if owed < 0 => "refund_due",
             _ if owed == 0 && credited >= total => "credited",
             _ if owed == 0 => "paid",
             _ if due.as_deref().is_some_and(|d| d < today.to_string().as_str()) => "overdue",
@@ -589,6 +704,8 @@ pub fn docs(v: &lt_core::Vault, profile_id: Option<&str>, today: NaiveDate) -> R
             paid: Money::from_minor(paid, cur),
             credited: Money::from_minor(credited, cur),
             owed: Money::from_minor(owed, cur),
+            subtotal: Money::from_minor(r.get(14)?, cur),
+            tax: Money::from_minor(r.get(15)?, cur),
             state: state.into(),
             recurrence: r.get(10)?,
             next_on: r.get(11)?,
@@ -650,8 +767,14 @@ pub fn paper(v: &lt_core::Vault, id: &str) -> Result<serde_json::Value> {
 /// what's owed (or less, for a part payment), on or after the issue date.
 pub fn payment_candidates(v: &lt_core::Vault, doc_id: &str) -> Result<Vec<serde_json::Value>> {
     use serde_json::json;
-    let (cur, issued, total): (String, Option<String>, i64) =
-        v.conn().query_row("SELECT currency, issued_on, total_minor FROM inv_doc WHERE id=?1", params![doc_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let (cur, issued, total): (String, Option<String>, i64) = v.conn().query_row(
+        "SELECT currency, issued_on, total_minor
+                - (SELECT COALESCE(SUM(amount_minor),0) FROM inv_payment WHERE doc_id=d.id)
+                - (SELECT COALESCE(SUM(total_minor),0) FROM inv_doc x WHERE x.kind='credit' AND x.status='final' AND x.from_doc=d.id)
+         FROM inv_doc d WHERE id=?1",
+        params![doc_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
     let mut st = v.conn().prepare(
         "SELECT t.id,t.posted_on,t.amount_minor,COALESCE(t.counterparty,t.memo,'') FROM txn t
          WHERE t.status!='void' AND t.amount_minor>0 AND t.amount_minor<=?3 AND t.currency=?1 AND t.posted_on>=COALESCE(?2,'0000')
@@ -664,13 +787,27 @@ pub fn payment_candidates(v: &lt_core::Vault, doc_id: &str) -> Result<Vec<serde_
     Ok(rows)
 }
 
+/// GST/HST charged on final invoices issued in a period, less credit notes: what goes on the return.
+pub fn tax_collected(v: &lt_core::Vault, profile_id: &str, from: NaiveDate, to: NaiveDate) -> Result<serde_json::Value> {
+    let q = |kind: &str| -> Result<(i64, i64)> {
+        Ok(v.conn().query_row(
+            "SELECT COALESCE(SUM(subtotal_minor),0), COALESCE(SUM(tax_minor),0) FROM inv_doc WHERE profile_id=?1 AND kind=?2 AND status='final' AND issued_on BETWEEN ?3 AND ?4",
+            params![profile_id, kind, from.to_string(), to.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    };
+    let (sales, tax) = q("invoice")?;
+    let (csales, ctax) = q("credit")?;
+    Ok(serde_json::json!({ "sales": sales - csales, "tax": tax - ctax, "from": from, "to": to }))
+}
+
 /// One row per final paper, for a spreadsheet or your accountant.
 pub fn export_csv(v: &lt_core::Vault, profile_id: &str, path: &std::path::Path) -> Result<usize> {
     let today = chrono::Local::now().date_naive();
     let list = docs(v, Some(profile_id), today)?;
     let mut w = csv::Writer::from_path(path).map_err(|e| CoreError::Invalid(e.to_string()))?;
     let safe = |x: &str| if x.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{x}") } else { x.to_string() };
-    w.write_record(["number", "kind", "client", "issued", "due", "currency", "total", "paid", "credited", "owed", "state"]).map_err(|e| CoreError::Invalid(e.to_string()))?;
+    w.write_record(["number", "kind", "client", "issued", "due", "currency", "before tax", "GST/HST", "total", "paid", "credited", "owed", "state"]).map_err(|e| CoreError::Invalid(e.to_string()))?;
     let mut n = 0;
     for d in list.iter().filter(|d| d.status == "final") {
         let sign = if d.kind == "credit" { -1 } else { 1 };
@@ -681,6 +818,8 @@ pub fn export_csv(v: &lt_core::Vault, profile_id: &str, path: &std::path::Path) 
             d.issued_on.clone().unwrap_or_default(),
             d.due_on.clone().unwrap_or_default(),
             d.total.currency.code().to_string(),
+            Money::from_minor(sign * d.subtotal.minor, d.total.currency).to_decimal().to_string(),
+            Money::from_minor(sign * d.tax.minor, d.total.currency).to_decimal().to_string(),
             Money::from_minor(sign * d.total.minor, d.total.currency).to_decimal().to_string(),
             d.paid.to_decimal().to_string(),
             d.credited.to_decimal().to_string(),

@@ -78,6 +78,14 @@ pub trait Feature: Send + Sync {
     /// Check a command without touching the database.
     fn validate(&self, cmd: &Command) -> Result<()>;
 
+    /// On the device where a command is made only (never on replay): fill in what this
+    /// device decides (a category from its rules, the next invoice number, which lines a
+    /// rule touches...). The filled-in command is what gets recorded and synced, so every
+    /// other device applies exactly the same thing.
+    fn prepare(&self, _tx: &Transaction, cmd: Command) -> Result<Command> {
+        Ok(cmd)
+    }
+
     /// Apply inside the vault's transaction. Return `CoreError::Conflict(field)` when
     /// a replayed edit doesn't match local state; `record_conflict` is then called.
     fn apply(&self, tx: &Transaction, cmd: &Command) -> Result<Outcome>;

@@ -136,7 +136,7 @@ mod tests {
         v.execute(CoreCmd::CreateAccount { account: Account { id: id.into(), name: id.into(), institution: None, kind, currency: Currency::CAD, opening: cad(0), opening_date: d("2026-01-01") } }.into_command()).unwrap();
     }
     fn txn(v: &mut Vault, id: &str, acct: &str, day: &str, minor: i64, who: &str) {
-        let t = NewTxn { posted_on: d(day), amount: cad(minor), counterparty: Some(who.into()), memo: None, source_ref: Some(id.into()) };
+        let t = NewTxn { posted_on: d(day), amount: cad(minor), counterparty: Some(who.into()), memo: None, source_ref: Some(id.into()), decided: None };
         v.execute(MoneyCmd::AddTransaction { id: id.into(), account_id: acct.into(), txn: t, source_kind: "csv".into() }.into_command()).unwrap();
     }
     fn mail(from: &str, subject: &str, date: &str, body: &str) -> String {

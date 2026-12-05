@@ -38,7 +38,17 @@ fn yes() -> bool {
     true
 }
 
+/// A line id a rule run touches.
+pub struct HitId {
+    pub txn_id: Id,
+}
+
 impl Rule {
+    /// Just an id; used to carry what a recorded run sets.
+    pub fn blank(id: &str) -> Rule {
+        Rule { id: id.into(), position: 0, field: "payee".into(), op: "contains".into(), value: String::new(), min_minor: None, max_minor: None, account_id: None, set_category: None, set_payee: None, enabled: true }
+    }
+
     pub fn check(&self) -> std::result::Result<(), String> {
         if !matches!(self.field.as_str(), "payee" | "memo") {
             return Err("match on payee or memo".into());

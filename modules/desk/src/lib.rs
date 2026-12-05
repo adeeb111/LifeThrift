@@ -17,15 +17,16 @@ pub enum DeskCmd {
     /// `at` comes from the device that saved, so a replay lands identically.
     SaveNote { id: Id, title: String, body: String, #[serde(default)] folder: String, at: DateTime<Utc> },
     PinNote { id: Id, pinned: bool },
-    DeleteNote { id: Id },
-    RestoreNote { id: Id },
-    /// Put an earlier version back (the current text becomes a version too).
-    RestoreVersion { note_id: Id, version: i64, at: DateTime<Utc> },
+    DeleteNote { id: Id, #[serde(default)] at: Option<DateTime<Utc>> },
+    RestoreNote { id: Id, #[serde(default)] at: Option<DateTime<Utc>> },
+    /// Put an earlier version back (the current text becomes a version too). The text itself is
+    /// filled in when recorded, because version numbers can differ between devices.
+    RestoreVersion { note_id: Id, version: i64, at: DateTime<Utc>, #[serde(default)] title: Option<String>, #[serde(default)] body: Option<String> },
     SaveTask { id: Id, title: String, #[serde(default)] notes: Option<String>, #[serde(default)] due_on: Option<NaiveDate>, #[serde(default)] note_id: Option<Id>, at: DateTime<Utc> },
     /// Board drag: new column and place (0 = top).
     MoveTask { id: Id, status: String, position: i64, at: DateTime<Utc> },
-    DeleteTask { id: Id },
-    RestoreTask { id: Id },
+    DeleteTask { id: Id, #[serde(default)] at: Option<DateTime<Utc>> },
+    RestoreTask { id: Id, #[serde(default)] at: Option<DateTime<Utc>> },
 }
 
 impl DeskCmd {
@@ -69,6 +70,11 @@ fn add_version(tx: &Transaction, id: &str, title: &str, body: &str, at: &DateTim
     Ok(())
 }
 
+/// Fixed-width time so text comparison orders it correctly.
+fn stamp(at: &DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 fn place(tx: &Transaction, id: &str, status: &str, position: i64) -> Result<()> {
     let mut ids: Vec<String> = {
         let mut st = tx.prepare("SELECT id FROM task WHERE status=?1 AND deleted=0 AND id!=?2 ORDER BY position, created_at")?;
@@ -101,6 +107,20 @@ impl Feature for DeskFeature {
         &[(1, include_str!("../schema/001.sql"))]
     }
 
+    /// A restore carries the text it puts back, so every device restores the same words.
+    fn prepare(&self, tx: &Transaction, cmd: Command) -> Result<Command> {
+        Ok(match cmd.parse::<DeskCmd>()? {
+            DeskCmd::RestoreVersion { note_id, version, at, title: None, .. } => {
+                let (t, b): (String, String) = tx
+                    .query_row("SELECT title, body FROM note_version WHERE note_id=?1 AND version=?2", params![note_id, version], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?
+                    .ok_or_else(|| CoreError::NotFound("that version".into()))?;
+                DeskCmd::RestoreVersion { note_id, version, at, title: Some(t), body: Some(b) }.into_command()
+            }
+            _ => cmd,
+        })
+    }
+
     fn validate(&self, cmd: &Command) -> Result<()> {
         match cmd.parse::<DeskCmd>()? {
             DeskCmd::SaveNote { title, body, .. } => {
@@ -123,46 +143,56 @@ impl Feature for DeskFeature {
         match cmd.parse::<DeskCmd>()? {
             DeskCmd::SaveNote { id, title, body, folder, at } => {
                 let title = if title.trim().is_empty() { body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(60).collect::<String>() } else { title.trim().to_string() };
-                tx.execute(
+                // Newest save wins on every device, whatever order saves arrive in; an older
+                // save never brings back a note deleted later.
+                let n = tx.execute(
                     "INSERT INTO note(id,title,body,folder,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)
-                     ON CONFLICT(id) DO UPDATE SET title=excluded.title, body=excluded.body, folder=excluded.folder, updated_at=excluded.updated_at, deleted=0",
-                    params![id, title, body, folder.trim(), at.to_rfc3339()],
+                     ON CONFLICT(id) DO UPDATE SET title=excluded.title, body=excluded.body, folder=excluded.folder, updated_at=excluded.updated_at, deleted=0
+                     WHERE excluded.updated_at > note.updated_at",
+                    params![id, title, body, folder.trim(), stamp(&at)],
                 )?;
+                // Every save is kept in the history, even one that arrived late.
                 add_version(tx, &id, &title, &body, &at)?;
+                let _ = n;
             }
             DeskCmd::PinNote { id, pinned } => {
                 if tx.execute("UPDATE note SET pinned=?2 WHERE id=?1", params![id, pinned])? == 0 {
                     return Err(CoreError::NotFound(format!("note {id}")));
                 }
             }
-            DeskCmd::DeleteNote { id } | DeskCmd::RestoreNote { id } => {
+            DeskCmd::DeleteNote { id, at } | DeskCmd::RestoreNote { id, at } => {
                 let del = matches!(cmd.parse::<DeskCmd>()?, DeskCmd::DeleteNote { .. });
-                if tx.execute("UPDATE note SET deleted=?2 WHERE id=?1", params![id, del])? == 0 {
+                let when = at.map(|a| stamp(&a)).unwrap_or_else(lt_core::event_time);
+                if tx.execute("UPDATE note SET deleted=?2, updated_at=MAX(updated_at, ?3) WHERE id=?1", params![id, del, when])? == 0 && !lt_core::replaying() {
                     return Err(CoreError::NotFound(format!("note {id}")));
                 }
             }
-            DeskCmd::RestoreVersion { note_id, version, at } => {
-                let (t, b): (String, String) = tx
-                    .query_row("SELECT title, body FROM note_version WHERE note_id=?1 AND version=?2", params![note_id, version], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()?
-                    .ok_or_else(|| CoreError::NotFound("that version".into()))?;
+            DeskCmd::RestoreVersion { note_id, version, at, title, body } => {
+                let (t, b): (String, String) = match (title, body) {
+                    (Some(t), Some(b)) => (t, b),
+                    _ => tx
+                        .query_row("SELECT title, body FROM note_version WHERE note_id=?1 AND version=?2", params![note_id, version], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()?
+                        .ok_or_else(|| CoreError::NotFound("that version".into()))?,
+                };
                 // Start a fresh version so the text being replaced stays in the history.
                 let latest: i64 = tx.query_row("SELECT COALESCE(MAX(version),0) FROM note_version WHERE note_id=?1", params![note_id], |r| r.get(0))?;
                 tx.execute("INSERT INTO note_version(note_id,version,title,body,saved_at) VALUES(?1,?2,?3,?4,?5)", params![note_id, latest + 1, t, b, at.to_rfc3339()])?;
-                tx.execute("UPDATE note SET title=?2, body=?3, updated_at=?4, deleted=0 WHERE id=?1", params![note_id, t, b, at.to_rfc3339()])?;
+                tx.execute("UPDATE note SET title=?2, body=?3, updated_at=?4, deleted=0 WHERE id=?1 AND updated_at < ?4", params![note_id, t, b, stamp(&at)])?;
             }
             DeskCmd::SaveTask { id, title, notes, due_on, note_id, at } => {
                 let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task WHERE id=?1)", params![id], |r| r.get(0))?;
                 if exists {
+                    // Newest edit wins on every device.
                     tx.execute(
-                        "UPDATE task SET title=?2, notes=?3, due_on=?4, note_id=?5, deleted=0 WHERE id=?1",
-                        params![id, title.trim(), notes, due_on.map(|d| d.to_string()), note_id],
+                        "UPDATE task SET title=?2, notes=?3, due_on=?4, note_id=?5, updated_at=?6 WHERE id=?1 AND updated_at < ?6",
+                        params![id, title.trim(), notes, due_on.map(|d| d.to_string()), note_id, stamp(&at)],
                     )?;
                 } else {
                     let pos: i64 = tx.query_row("SELECT COALESCE(MAX(position)+1,0) FROM task WHERE status='todo'", [], |r| r.get(0))?;
                     tx.execute(
-                        "INSERT INTO task(id,title,notes,status,due_on,position,note_id,created_at) VALUES(?1,?2,?3,'todo',?4,?5,?6,?7)",
-                        params![id, title.trim(), notes, due_on.map(|d| d.to_string()), pos, note_id, at.to_rfc3339()],
+                        "INSERT INTO task(id,title,notes,status,due_on,position,note_id,created_at,updated_at) VALUES(?1,?2,?3,'todo',?4,?5,?6,?7,?7)",
+                        params![id, title.trim(), notes, due_on.map(|d| d.to_string()), pos, note_id, stamp(&at)],
                     )?;
                 }
             }
@@ -171,7 +201,12 @@ impl Feature for DeskFeature {
                     .query_row("SELECT status FROM task WHERE id=?1", params![id], |r| r.get(0))
                     .optional()?
                     .ok_or_else(|| CoreError::NotFound(format!("task {id}")))?;
-                let done_at = if status == "done" { Some(at.to_rfc3339()) } else { None };
+                let newer: bool = tx.query_row("SELECT updated_at < ?2 FROM task WHERE id=?1", params![id, stamp(&at)], |r| r.get(0))?;
+                if !newer {
+                    return Ok(out);
+                }
+                tx.execute("UPDATE task SET updated_at=?2 WHERE id=?1", params![id, stamp(&at)])?;
+                let done_at = if status == "done" { Some(stamp(&at)) } else { None };
                 tx.execute(
                     "UPDATE task SET status=?2, done_at=CASE WHEN ?2='done' THEN COALESCE(CASE WHEN status='done' THEN done_at END, ?3) ELSE NULL END WHERE id=?1",
                     params![id, status, done_at],
@@ -189,9 +224,10 @@ impl Feature for DeskFeature {
                     }
                 }
             }
-            DeskCmd::DeleteTask { id } | DeskCmd::RestoreTask { id } => {
+            DeskCmd::DeleteTask { id, at } | DeskCmd::RestoreTask { id, at } => {
                 let del = matches!(cmd.parse::<DeskCmd>()?, DeskCmd::DeleteTask { .. });
-                if tx.execute("UPDATE task SET deleted=?2 WHERE id=?1", params![id, del])? == 0 {
+                let when = at.map(|a| stamp(&a)).unwrap_or_else(lt_core::event_time);
+                if tx.execute("UPDATE task SET deleted=?2, updated_at=MAX(updated_at, ?3) WHERE id=?1", params![id, del, when])? == 0 && !lt_core::replaying() {
                     return Err(CoreError::NotFound(format!("task {id}")));
                 }
             }
@@ -258,9 +294,18 @@ pub fn tasks(v: &Vault) -> Result<Vec<Task>> {
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-/// Every note as a Markdown file and the tasks as a CSV, into `dir`. Returns files written.
-pub fn export(v: &Vault, dir: &std::path::Path) -> Result<usize> {
+/// Every note as a Markdown file and the tasks as a CSV, into a new folder inside `dir`
+/// (never over files already there). Returns the folder and how many files were written.
+pub fn export(v: &Vault, dir: &std::path::Path) -> Result<(std::path::PathBuf, usize)> {
     let io = |e: std::io::Error| CoreError::Invalid(e.to_string());
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+    let mut target = dir.join(format!("LifeThrift notes {stamp}"));
+    let mut k = 2;
+    while target.exists() {
+        target = dir.join(format!("LifeThrift notes {stamp} ({k})"));
+        k += 1;
+    }
+    let dir = target.as_path();
     std::fs::create_dir_all(dir).map_err(io)?;
     let mut n = 0;
     let mut used = std::collections::HashSet::new();
@@ -268,6 +313,11 @@ pub fn export(v: &Vault, dir: &std::path::Path) -> Result<usize> {
         let mut base: String = note.title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().chars().take(60).collect();
         if base.is_empty() {
             base = "note".into();
+        }
+        // Names Windows keeps for itself (CON, NUL, COM1...) can't be files.
+        let up = base.to_uppercase();
+        if ["CON", "PRN", "AUX", "NUL"].contains(&up.as_str()) || ((up.starts_with("COM") || up.starts_with("LPT")) && up.len() == 4 && up.ends_with(|c: char| c.is_ascii_digit())) {
+            base = format!("_{base}");
         }
         let mut name = format!("{base}.md");
         let mut i = 2;
@@ -285,5 +335,5 @@ pub fn export(v: &Vault, dir: &std::path::Path) -> Result<usize> {
         w.write_record([safe(&t.title), t.status, t.due_on.unwrap_or_default(), safe(t.notes.as_deref().unwrap_or(""))]).map_err(|e| CoreError::Invalid(e.to_string()))?;
     }
     w.flush().map_err(io)?;
-    Ok(n + 1)
+    Ok((dir.to_path_buf(), n + 1))
 }

@@ -74,6 +74,7 @@ pub fn parse(bytes: &[u8]) -> Result<Statement> {
                 counterparty: tag(block, "NAME").or_else(|| tag(block, "PAYEE")),
                 memo: tag(block, "MEMO"),
                 source_ref: tag(block, "FITID").map(|f| format!("fitid:{f}")),
+                decided: None,
             }),
             _ => skipped.push((n, "missing date or amount".into())),
         }

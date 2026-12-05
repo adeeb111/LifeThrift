@@ -9,6 +9,10 @@ CREATE TABLE inv_profile (
   tax_id TEXT,
   currency TEXT NOT NULL,
   prefix TEXT NOT NULL DEFAULT '',
+  -- Days to pay, printed on every invoice (CRA wants payment terms on invoices of $500 or more).
+  terms_days INTEGER NOT NULL DEFAULT 30,
+  -- The one device that numbers this business's papers, so two devices never pick the same number.
+  numbered_on TEXT,
   created_at TEXT NOT NULL
 );
 

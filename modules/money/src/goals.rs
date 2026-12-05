@@ -98,8 +98,11 @@ pub fn available(v: &Vault, today: NaiveDate, c: Currency) -> Result<Available> 
     let bills_due: i64 = v
         .conn()
         .query_row(
-            "SELECT COALESCE(SUM(amount_minor),0) FROM obligation WHERE done=0 AND kind='bill' AND currency=?1 AND due_on BETWEEN ?2 AND ?3",
-            rusqlite::params![c.code(), today.to_string(), end.to_string()],
+            // Unpaid bills due by month end, late ones included. A bill whose category has its own
+            // budget this month is already in "budgets still to spend".
+            "SELECT COALESCE(SUM(o.amount_minor),0) FROM obligation o WHERE o.done=0 AND o.kind='bill' AND o.currency=?1 AND o.due_on<=?3
+               AND NOT EXISTS (SELECT 1 FROM budget b WHERE b.category_id=o.category_id AND b.month=?2)",
+            rusqlite::params![c.code(), month, end.to_string()],
             |r| r.get(0),
         )
         .unwrap_or(0);

@@ -23,6 +23,7 @@ pub const CATALOG: &[(&str, &str, &str, Option<&str>, &str, i64)] = &[
     ("retire_spend", "Spending in retirement", "$/mo today", None, "Leave empty to use what you spend now", 100_000),
     ("cpp_monthly", "CPP at 65", "$/mo", None, "My Service Canada Account → CPP statement", 365),
     ("oas_monthly", "OAS at 65", "$/mo", None, "canada.ca → OAS payment amounts", 180),
+    ("rrsp_tax_pct", "Tax on RRSP withdrawals", "%", Some("20.0"), "Your guess of your tax rate in retirement; RRSP money is taxed when taken out", 100_000),
     ("withdraw_rate", "Safe withdrawal", "%/yr", Some("4.0"), "A common rule of thumb", 100_000),
     ("volatility", "Market ups and downs", "%/yr", Some("12.0"), "How much yearly returns swing; ~12% for a balanced mix", 100_000),
     ("ref_bdt", "Taka per dollar (mid-market)", "BDT", None, "xe.com or Google 'CAD to BDT' on the day", 30),

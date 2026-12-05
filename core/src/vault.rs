@@ -253,7 +253,7 @@ impl Vault {
         let f = self.feature(&cmd.module)?;
         self.require(f.key())?;
         f.validate(&cmd)?;
-        let event = AuditEvent {
+        let mut event = AuditEvent {
             event_id: new_id(),
             device_id: self.device_id.clone(),
             lamport: self.next_lamport()?,
@@ -261,7 +261,9 @@ impl Vault {
             command: cmd,
         };
         let tx = self.conn.transaction()?;
-        let _ctx = EventCtx::enter(false, &event.at);
+        let _ctx = EventCtx::enter(false, &event.at, &event.device_id);
+        event.command = f.prepare(&tx, event.command)?;
+        f.validate(&event.command)?;
         let out = apply_any(&tx, &self.features, &f, &event.command)?;
         record(&tx, &f, &event)?;
         tx.commit()?;
@@ -286,8 +288,12 @@ impl Vault {
         let f = self.feature(&event.command.module)?;
         f.validate(&event.command)?;
         let tx = self.conn.transaction()?;
-        let _ctx = EventCtx::enter(true, &event.at);
-        let out = match apply_any(&tx, &self.features, &f, &event.command) {
+        let _ctx = EventCtx::enter(true, &event.at, &event.device_id);
+        // A conflict undoes whatever the command had already changed, then is recorded.
+        tx.execute_batch("SAVEPOINT replay")?;
+        let res = apply_any(&tx, &self.features, &f, &event.command);
+        tx.execute_batch(if matches!(res, Err(CoreError::Conflict(_))) { "ROLLBACK TO replay; RELEASE replay" } else { "RELEASE replay" })?;
+        let out = match res {
             Ok(o) => o,
             Err(CoreError::Conflict(field)) => {
                 f.record_conflict(&tx, &event.command, &field, &event.device_id)?;
@@ -424,14 +430,14 @@ impl AuditRow {
 }
 
 thread_local! {
-    static CTX: std::cell::RefCell<Option<(bool, String)>> = const { std::cell::RefCell::new(None) };
+    static CTX: std::cell::RefCell<Option<(bool, String, String)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// While a command is being applied: whether it came from another device, and its time.
 struct EventCtx;
 impl EventCtx {
-    fn enter(replay: bool, at: &str) -> EventCtx {
-        CTX.with(|c| *c.borrow_mut() = Some((replay, at.to_string())));
+    fn enter(replay: bool, at: &str, device: &str) -> EventCtx {
+        CTX.with(|c| *c.borrow_mut() = Some((replay, at.to_string(), device.to_string())));
         EventCtx
     }
 }
@@ -451,6 +457,11 @@ pub fn replaying() -> bool {
 /// The time of the event being applied: the same on every device, unlike the clock.
 pub fn event_time() -> String {
     CTX.with(|c| c.borrow().as_ref().map(|x| x.1.clone())).unwrap_or_else(|| Utc::now().to_rfc3339())
+}
+
+/// The device that made the event being applied (this one, or the sender on replay).
+pub fn event_device() -> String {
+    CTX.with(|c| c.borrow().as_ref().map(|x| x.2.clone())).unwrap_or_default()
 }
 
 fn record(tx: &rusqlite::Transaction, f: &Arc<dyn Feature>, e: &AuditEvent) -> Result<()> {

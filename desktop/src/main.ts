@@ -17,7 +17,7 @@ import inputs from "./pages/inputs";
 import home from "./pages/home";
 import vault from "./pages/vault";
 import invoices from "./pages/invoices";
-import desk from "./pages/desk";
+import desk, { flushNote } from "./pages/desk";
 import { startIntake } from "./intake";
 
 export type Page = { key: string; label: string; icon: string; group: Group; module?: string; render: (root: HTMLElement) => Promise<void> };
@@ -117,7 +117,7 @@ async function shell() {
     h("div", { class: "grow" }),
     h("div", { class: "foot" },
       h("button", { class: "btn icon ghost", title: "Light / dark", "aria-label": "Light or dark", onclick: () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") }, icon("moon")),
-      h("button", { class: "btn icon ghost", title: "Lock", "aria-label": "Lock", onclick: async () => { await call("lock"); lockedByHand = true; showLock(); } }, icon("lock"))),
+      h("button", { class: "btn icon ghost", title: "Lock", "aria-label": "Lock", onclick: async () => { await flushNote?.(); await call("lock"); lockedByHand = true; showLock(); } }, icon("lock"))),
   );
   mainEl = h("main", {});
   app.replaceChildren(nav, mainEl);

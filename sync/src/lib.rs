@@ -453,8 +453,13 @@ impl<'a> Sync<'a> {
         // Deterministic order on every device.
         incoming.sort_by(|a, b| a.lamport.cmp(&b.lamport).then(a.device_id.cmp(&b.device_id)).then(a.event_id.cmp(&b.event_id)));
         let (mut applied, mut conflicts) = (0, 0);
+        // Changes this device couldn't apply are kept in a list you can see (Vault → Safety),
+        // never dropped without a word.
+        let mut refused: Vec<serde_json::Value> = self.vault.meta_get("sync_refused")?.and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default();
         for ev in incoming {
             let doc = document_id(&ev.command);
+            let what = ev.command.name().to_string();
+            let (eid, dev, at) = (ev.event_id.clone(), ev.device_id.clone(), ev.at.clone());
             match self.vault.apply_remote(ev) {
                 Ok(o) => {
                     if o.message.as_deref().is_some_and(|s| s.starts_with("conflict")) {
@@ -462,12 +467,17 @@ impl<'a> Sync<'a> {
                     }
                     applied += 1;
                 }
-                Err(_) => rejected += 1,
+                Err(e) => {
+                    rejected += 1;
+                    refused.push(serde_json::json!({ "event_id": eid, "device": dev, "at": at, "what": what, "why": e.to_string() }));
+                }
             }
             if let Some(id) = doc {
                 let _ = self.pull_blob(root, &id);
             }
         }
+        let keep = refused.len().saturating_sub(200);
+        self.vault.meta_set("sync_refused", &serde_json::to_string(&refused[keep..])?)?;
         self.vault.meta_set("sync_seen_files", &serde_json::to_string(&new_seen)?)?;
         self.vault.meta_set("last_sync", &Utc::now().to_rfc3339())?;
         Ok((applied, conflicts, rejected))

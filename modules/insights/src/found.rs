@@ -92,7 +92,8 @@ pub fn money_found(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> 
             found
         };
         let Some(id) = last_day else { continue };
-        let per_year = 36525 / (r.cadence_days.max(1) * 100);
+        // Charges a year, rounded: a monthly bill with 31-day gaps is still 12 a year.
+        let per_year = (365.25 / r.cadence_days.max(1) as f64).round() as i64;
         if r.change_minor > 0 {
             items.push(FoundItem {
                 kind: FoundKind::PriceUp,

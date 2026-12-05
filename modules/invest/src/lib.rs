@@ -156,14 +156,14 @@ impl Feature for InvestFeature {
             InvestCmd::UpdateSecurityInfo { security_id, name, year_low, year_high } => {
                 tx.execute(
                     "UPDATE security SET name=COALESCE(?2,name), year_low_minor=COALESCE(?3,year_low_minor), year_high_minor=COALESCE(?4,year_high_minor), info_at=?5 WHERE id=?1",
-                    params![security_id, name, year_low.map(|m| m.minor), year_high.map(|m| m.minor), chrono::Utc::now().to_rfc3339()],
+                    params![security_id, name, year_low.map(|m| m.minor), year_high.map(|m| m.minor), lt_core::event_time()],
                 )?;
             }
             InvestCmd::AddWatch { id, security_id, note } => {
                 out.inserted = tx.execute(
                     "INSERT INTO watch_item(id,security_id,note,position,added_at) VALUES(?1,?2,?3,(SELECT COALESCE(MAX(position),0)+1 FROM watch_item),?4)
                      ON CONFLICT(security_id) DO NOTHING",
-                    params![id, security_id, note, chrono::Utc::now().to_rfc3339()],
+                    params![id, security_id, note, lt_core::event_time()],
                 )?;
                 if out.inserted == 0 {
                     out.message = Some("already watching".into());

@@ -216,13 +216,16 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             if d.join(keys::FILE).exists() {
                 let _ = std::fs::rename(d.join(keys::FILE), d.join(format!("keys-before-restore-{stamp}.json")));
             }
+            // The saved history copy belongs to the old vault: set it aside with it.
+            let _ = std::fs::rename(d.join("audit-head.json"), d.join(format!("audit-head-before-restore-{stamp}.json")));
             for ext in ["-wal", "-shm"] {
                 let _ = std::fs::remove_file(d.join(format!("{}{ext}", keys::DB)));
             }
             std::fs::rename(trial.join(keys::DB), &db).or_else(|_| std::fs::write(&db, &r.db)).map_err(s)?;
             keys::save(&d, &r.keys)?;
             let _ = std::fs::remove_dir_all(&trial);
-            let sess = open(&d)?;
+            let mut sess = open(&d)?;
+            session::fresh_anchor(&mut sess);
             *state.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(sess);
             return Ok(json!(true));
         }
@@ -252,9 +255,13 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
     let sess = guard.as_mut().ok_or("locked")?;
     // Tamper-evident history (IDEA-011).
     match method.as_str() {
+        "sync_refused" => {
+            return Ok(sess.vault.meta_get("sync_refused").map_err(s)?.and_then(|x| serde_json::from_str::<Value>(&x).ok()).unwrap_or(json!([])));
+        }
         "audit" => {
-            let c = sess.vault.check_audit().map_err(s)?;
-            return Ok(json!({ "count": c.count, "ok": c.broken_at.is_none() && sess.audit_warning.is_none(), "warning": sess.audit_warning }));
+            // The full check ran on unlock; here just the count and its result.
+            let (count, _) = sess.vault.audit_tip().map_err(s)?;
+            return Ok(json!({ "count": count, "ok": sess.audit_warning.is_none(), "warning": sess.audit_warning }));
         }
         // Online services (IDEA-014): every place the app can reach, each with a switch.
         "online_get" => {
@@ -277,8 +284,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         }
         // The person has seen the warning: start a new saved head from here.
         "audit_accept" => {
-            sess.audit_warning = None;
-            session::save_anchor(sess);
+            session::accept_audit(sess);
             return Ok(json!(true));
         }
         _ => {}
@@ -394,11 +400,11 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             if amount.minor <= 0 {
                 return Err("enter what you paid".into());
             }
-            let txn = lt_money::NewTxn { posted_on: date(&args, "on", t), amount: Money::from_minor(-amount.minor, amount.currency), counterparty: Some(title), memo: None, source_ref: Some(format!("schedule:{id}:{due}")) };
+            let txn = lt_money::NewTxn { posted_on: date(&args, "on", t), amount: Money::from_minor(-amount.minor, amount.currency), counterparty: Some(title), memo: None, source_ref: Some(format!("schedule:{id}:{due}")), decided: None };
             let out = v
                 .execute(lt_money::MoneyCmd::AddTransaction { id: format!("sched-{id}-{due}"), account_id: text(&args, "account_id")?.into(), txn, source_kind: "schedule".into() }.into_command())
                 .map_err(s)?;
-            v.execute(lt_household::HouseholdCmd::CompleteObligation { id: id.into() }.into_command()).map_err(s)?;
+            v.execute(lt_household::HouseholdCmd::CompleteObligation { id: id.into(), due: None }.into_command()).map_err(s)?;
             // Already there (the bank file brought the same line): nothing new recorded, bill still moves on.
             Ok(json!({ "entered": out.inserted == 1 }))
         }
@@ -461,13 +467,18 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         "desk_notes" => to_json(lt_desk::notes(v, args["q"].as_str().unwrap_or("")).map_err(s)?),
         "desk_versions" => to_json(lt_desk::versions(v, text(&args, "id")?).map_err(s)?),
         "desk_tasks" => to_json(lt_desk::tasks(v).map_err(s)?),
-        "desk_export" => Ok(json!(lt_desk::export(v, std::path::Path::new(text(&args, "dir")?)).map_err(s)?)),
+        "desk_export" => {
+            let (dir, n) = lt_desk::export(v, std::path::Path::new(text(&args, "dir")?)).map_err(s)?;
+            Ok(json!({ "dir": dir.display().to_string(), "files": n }))
+        }
         // ---------- invoices (IDEA-002)
         "inv_books" => {
             let c = v.conn();
-            let mut st = c.prepare("SELECT id,name,kind,address,tax_id,currency,prefix FROM inv_profile ORDER BY kind DESC, name").map_err(s)?;
+            let mut st = c.prepare("SELECT id,name,kind,address,tax_id,currency,prefix,terms_days,numbered_on FROM inv_profile ORDER BY kind DESC, name").map_err(s)?;
+            let me = v.device_id().to_string();
             let books: Vec<Value> = st
-                .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "address": r.get::<_, Option<String>>(3)?, "tax_id": r.get::<_, Option<String>>(4)?, "currency": r.get::<_, String>(5)?, "prefix": r.get::<_, String>(6)? })))
+                .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "address": r.get::<_, Option<String>>(3)?, "tax_id": r.get::<_, Option<String>>(4)?, "currency": r.get::<_, String>(5)?, "prefix": r.get::<_, String>(6)?,
+                    "terms_days": r.get::<_, i64>(7)?, "numbered_here": r.get::<_, Option<String>>(8)?.map_or(true, |d| d == me) })))
                 .map_err(s)?
                 .filter_map(|r| r.ok())
                 .collect();
@@ -494,6 +505,10 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             to_json(v.execute(lt_invoice::InvoiceCmd::Finalize { id: id.into(), on: date(&args, "on", t), number: Some(number) }.into_command()).map_err(s)?)
         }
         "inv_paper" => lt_invoice::paper(v, text(&args, "id")?).map_err(s),
+"inv_tax" => {
+            let from = date(&args, "from", t - chrono::Duration::days(90));
+            lt_invoice::tax_collected(v, text(&args, "profile_id")?, from, date(&args, "to", t)).map_err(s)
+        }
         "inv_candidates" => to_json(lt_invoice::payment_candidates(v, text(&args, "id")?).map_err(s)?),
         "inv_pdf" => {
             let bytes = lt_invoice::pdf::render(&lt_invoice::paper(v, text(&args, "id")?).map_err(s)?);
@@ -575,8 +590,15 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         "amortize" => {
             let cur = currency(&args);
             let m = |k: &str| Money::parse(args[k].as_str().unwrap_or("0"), cur).map_err(s);
-            let rate = Decimal::from_str(args["annual_rate"].as_str().unwrap_or("0")).map_err(|_| "rate must be a number like 0.0549".to_string())?;
-            to_json(lt_money::amortize(m("principal")?, rate, args["per_year"].as_u64().unwrap_or(12) as u32, m("payment")?, m("extra")?).map_err(s)?)
+            let mut rate = Decimal::from_str(args["annual_rate"].as_str().unwrap_or("0").trim().trim_end_matches('%')).map_err(|_| "rate must be a number like 5.49".to_string())?;
+            // "5.49" and "0.0549" both mean 5.49%.
+            if rate >= Decimal::ONE {
+                rate /= Decimal::from(100);
+            }
+            let per_year = args["per_year"].as_u64().unwrap_or(12) as u32;
+            // Canadian mortgages compound twice a year; everything else each payment.
+            let compound = if args["compounding"] == "semi_annual" { 2 } else { per_year };
+            to_json(lt_money::amortize_compounded(m("principal")?, rate, per_year, compound, m("payment")?, m("extra")?).map_err(s)?)
         }
 
         // ---------- import
@@ -637,6 +659,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 source_kind: args["source_kind"].as_str().unwrap_or("csv").into(),
                 batch_id: lt_core::new_id(),
                 statement: Some(info),
+                skipped_locked: 0,
             };
             let out = v.execute(cmd.into_command()).map_err(s)?;
             let found = lt_capture::reconcile::find_matches(v).map_err(s)?;
@@ -750,7 +773,8 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 if let (Some(val), Ok(c)) = (it.value, Currency::new(to)) {
                     if let Ok(rate) = rust_decimal::Decimal::try_from(val) {
                         let as_of = it.checked_on.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).unwrap_or(t);
-                        rs.push(FxRate { from: base, to: c, rate, as_of: NaiveDate::from_ymd_opt(2000, 1, 1).unwrap_or(as_of), source: "you".into() });
+                        // Dated the day you checked it: it only stands in for transfers within a week of that.
+                        rs.push(FxRate { from: base, to: c, rate, as_of, source: "you".into() });
                     }
                 }
             }
@@ -974,7 +998,8 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             let a = lt_sim::store::assumptions(&items);
             let g = |k: &str| lt_sim::store::get(&items, k);
             let base = base_currency(v);
-            let sp = lt_insights::health::starting_point(v, t, base, &rates(v)).map_err(s)?;
+            // Assumed tax on RRSP withdrawals in retirement (an input you can change), default 20%.
+            let sp = lt_insights::health::starting_point(v, t, base, &rates(v), g("rrsp_tax_pct").unwrap_or(20.0)).map_err(s)?;
             let Some(birth) = g("birth_year") else {
                 return Ok(json!({ "needs": "birth_year", "start": sp }));
             };

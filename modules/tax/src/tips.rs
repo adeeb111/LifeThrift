@@ -56,7 +56,9 @@ pub fn tips(ty: &TaxYear, rooms: &[PlanRoom], unrealized_losses: i64, today: Nai
             urgent: true,
         });
     }
-    if let Some(r) = room("rrsp").filter(|r| r.set_up && r.available.minor > 0) {
+    // Room tips only for the return the money would actually count on.
+    let this_year = ty.year == chrono::Datelike::year(&today);
+    if let Some(r) = room("rrsp").filter(|r| r.set_up && r.available.minor > 0 && r.deadline_for == Some(ty.year)) {
         let deadline = r.deadline.unwrap_or(ty.rrsp_deadline);
         if today <= deadline {
             let all = r.available.minor;
@@ -72,7 +74,7 @@ pub fn tips(ty: &TaxYear, rooms: &[PlanRoom], unrealized_losses: i64, today: Nai
             });
         }
     }
-    if let Some(r) = room("fhsa").filter(|r| r.set_up && r.available.minor > 0) {
+    if let Some(r) = room("fhsa").filter(|r| this_year && r.set_up && r.available.minor > 0) {
         let amt = r.available.minor;
         let v = saves(&|i| i.fhsa += amt);
         out.push(Tip {
@@ -95,7 +97,7 @@ pub fn tips(ty: &TaxYear, rooms: &[PlanRoom], unrealized_losses: i64, today: Nai
             urgent: false,
         });
     }
-    let floor = (ty.estimate.net_income * 3 / 100).min(2_890 * 100);
+    let floor = (ty.estimate.net_income * 3 / 100).min(crate::calc::medical_floor(ty.year));
     if i.medical > 0 && i.medical < floor {
         out.push(Tip {
             id: "medical_floor".into(),
@@ -106,7 +108,7 @@ pub fn tips(ty: &TaxYear, rooms: &[PlanRoom], unrealized_losses: i64, today: Nai
             urgent: false,
         });
     }
-    if let Some(t) = room("tfsa").filter(|r| r.set_up && r.available.minor > 0) {
+    if let Some(t) = room("tfsa").filter(|r| this_year && r.set_up && r.available.minor > 0) {
         let taxable_income = i.interest + i.eligible_dividends;
         if taxable_income > 0 {
             let v = base - estimate(&crate::calc::ReturnInput { interest: 0, eligible_dividends: 0, ..i.clone() }).total_tax;
@@ -127,7 +129,7 @@ pub fn tips(ty: &TaxYear, rooms: &[PlanRoom], unrealized_losses: i64, today: Nai
             id: "loss_harvest".into(),
             icon: "trendDown".into(),
             title: format!("Selling losers could save about {}", dollars(v)),
-            detail: "You have gains this year and paper losses. Don't buy the same thing back for 30 days, in any account, or the loss is denied.".into(),
+            detail: "You have gains this year and paper losses. If you, your spouse or a company you control buys the same thing within 30 days before or after the sale, in any account, the loss is denied.".into(),
             value: Some(cad(v)),
             urgent: false,
         });
