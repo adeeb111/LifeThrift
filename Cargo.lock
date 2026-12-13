@@ -2266,6 +2266,7 @@ dependencies = [
  "chrono",
  "csv",
  "keyring",
+ "lt-ask",
  "lt-capture",
  "lt-core",
  "lt-crypto",
@@ -2359,6 +2360,20 @@ dependencies = [
  "lt-sync",
  "lt-tax",
  "rust_decimal",
+ "serde_json",
+]
+
+[[package]]
+name = "lt-ask"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "lt-capture",
+ "lt-core",
+ "lt-household",
+ "lt-money",
+ "rusqlite",
+ "serde",
  "serde_json",
 ]
 

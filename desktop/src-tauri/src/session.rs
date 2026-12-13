@@ -39,6 +39,7 @@ pub fn features() -> Vec<Arc<dyn Feature>> {
         Arc::new(lt_sim::store::PlanFeature),
         Arc::new(lt_invoice::InvoiceFeature),
         Arc::new(lt_desk::DeskFeature),
+        Arc::new(lt_ask::AskFeature),
     ]
 }
 

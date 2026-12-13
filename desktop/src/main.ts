@@ -18,6 +18,7 @@ import home from "./pages/home";
 import vault from "./pages/vault";
 import invoices from "./pages/invoices";
 import desk, { flushNote } from "./pages/desk";
+import ask, { flushAsk, askTheme, wipeAskTraces } from "./pages/ask";
 import { startIntake } from "./intake";
 
 export type Page = { key: string; label: string; icon: string; group: Group; module?: string; render: (root: HTMLElement) => Promise<void> };
@@ -26,6 +27,7 @@ type Group = "Today" | "Money" | "Future" | "Setup";
 // Four groups, short labels. Pages with no data yet stay out of the way until they do.
 const PAGES: Page[] = [
   { key: "overview", label: "Overview", icon: "home", group: "Today", render: overview },
+  { key: "ask", label: "Ask", icon: "message", group: "Today", module: "ask", render: ask },
   { key: "capture", label: "Add files", icon: "scan", group: "Today", module: "capture", render: capture },
   { key: "desk", label: "Notes & tasks", icon: "list", group: "Today", module: "desk", render: desk },
   { key: "spending", label: "Spending", icon: "chart", group: "Money", module: "money", render: spending },
@@ -53,11 +55,14 @@ let showAll = (() => { try { return localStorage.getItem("nav_all") === "1"; } c
 function theme(next?: string) {
   const t = next ?? localStorage.getItem("theme") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   document.documentElement.dataset.theme = t;
+  askTheme(t);
   try { localStorage.setItem("theme", t); } catch {}
   return t;
 }
 
 export function go(key: string) {
+  // Leaving Ask: what it learned is saved before its frame goes (the save runs here, not in the frame).
+  if (current === "ask") void flushAsk();
   current = key;
   document.querySelectorAll("nav.side a").forEach((a) => a.classList.toggle("on", (a as HTMLElement).dataset.k === key));
   const page = PAGES.find((p) => p.key === key)!;
@@ -117,7 +122,7 @@ async function shell() {
     h("div", { class: "grow" }),
     h("div", { class: "foot" },
       h("button", { class: "btn icon ghost", title: "Light / dark", "aria-label": "Light or dark", onclick: () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") }, icon("moon")),
-      h("button", { class: "btn icon ghost", title: "Lock", "aria-label": "Lock", onclick: async () => { await flushNote?.(); await call("lock"); lockedByHand = true; showLock(); } }, icon("lock"))),
+      h("button", { class: "btn icon ghost", title: "Lock", "aria-label": "Lock", onclick: async () => { await flushNote?.(); await flushAsk(); await call("lock"); lockedByHand = true; showLock(); } }, icon("lock"))),
   );
   mainEl = h("main", {});
   app.replaceChildren(nav, mainEl);
@@ -128,6 +133,7 @@ async function shell() {
 let lockedByHand = false;
 async function showLock() {
   app.className = "locked";
+  wipeAskTraces();
   const st = await call<{ has_vault: boolean; remembered: boolean }>("status");
   const box = h("div", { class: "lock" }, h("img", { src: "/logo.png", alt: "" }));
   app.replaceChildren(box);

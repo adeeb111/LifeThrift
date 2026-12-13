@@ -1,0 +1,11 @@
+/* LifeThrift's palette and type for MindBot's screens (mindbot.css is MindBot's, unchanged). Values from src/styles.css. */
+:root[data-theme="lt"] {
+  --ink: #1d1f1c; --text: #1d1f1c; --muted: #6b6e67; --line: #e2dfd6; --bg: #f6f5f1; --card: #ffffff;
+  --accent: #1c4a3c; --soft: #efede6; --warn: #8a6a1e; color-scheme: light;
+}
+:root[data-theme="lt-dark"] {
+  --ink: #e8e6df; --text: #e8e6df; --muted: #9a9f97; --line: #2f3531; --bg: #151816; --card: #1d211f;
+  --accent: #7fb79f; --soft: #242926; --warn: #d2b46a; color-scheme: dark;
+}
+body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
+.fine.warn { color: var(--warn); }

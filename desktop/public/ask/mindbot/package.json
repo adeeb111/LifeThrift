@@ -1,0 +1,18 @@
+{
+  "name": "mindbot",
+  "version": "1.1.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./node": {
+      "types": "./node.d.ts",
+      "default": "./node.js"
+    },
+    "./sdk": "./sdk.js"
+  },
+  "sideEffects": false
+}

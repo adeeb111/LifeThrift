@@ -1,0 +1,18 @@
+[package]
+name = "lt-ask"
+description = "Ask: money questions read by MindBot, answered from the vault in whole cents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lt-core.workspace = true
+lt-money.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+lt-capture.workspace = true
+lt-household.workspace = true

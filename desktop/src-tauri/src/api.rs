@@ -518,6 +518,25 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
         "inv_csv" => Ok(json!(lt_invoice::export_csv(v, text(&args, "profile_id")?, std::path::Path::new(text(&args, "path")?)).map_err(s)?)),
         "goals" => to_json(lt_money::goals::all(v, t).map_err(s)?),
         "available" => to_json(lt_money::goals::available(v, t, currency(&args)).map_err(s)?),
+        // ---------- Ask (MindBot reads the question; the answer is worked out here, in whole cents)
+        "ask_money" => {
+            let q: lt_ask::Question = serde_json::from_value(arg(&args, "q")?.clone()).map_err(s)?;
+            to_json(lt_ask::answer(v, t, base_currency(v), &rates(v), &q).map_err(s)?)
+        }
+        // What MindBot keeps: one device-local value inside the encrypted vault, never synced.
+        "ask_mind_get" => Ok(v.meta_get(lt_ask::MIND_KEY).map_err(s)?.and_then(|x| serde_json::from_str::<Value>(&x).ok()).unwrap_or_else(|| json!({}))),
+        "ask_mind_set" => {
+            let m = arg(&args, "mind")?;
+            if !m.as_object().is_some_and(|o| o.values().all(Value::is_string)) {
+                return Err("Ask's memory must be text by name".into());
+            }
+            let text = m.to_string();
+            if text.len() > lt_ask::MIND_MAX {
+                return Err("Ask's memory is too big to keep".into());
+            }
+            v.meta_set(lt_ask::MIND_KEY, &text).map_err(s)?;
+            Ok(json!(true))
+        }
         // What the person said they use LifeThrift for (IDEA-001). Asked once; changeable in Vault → Modules.
         "usage_get" => Ok(json!({ "usage": v.meta_get("usage").map_err(s)?.and_then(|x| serde_json::from_str::<Value>(&x).ok()) })),
         "usage_set" => {
