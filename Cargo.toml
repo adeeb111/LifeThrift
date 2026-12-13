@@ -3,7 +3,7 @@ resolver = "2"
 members = [
   "core",
   "modules/money", "modules/capture", "modules/invest", "modules/household",
-  "modules/radar", "modules/insights", "modules/sim", "modules/tax", "modules/invoice", "modules/desk",
+  "modules/radar", "modules/insights", "modules/sim", "modules/tax", "modules/invoice", "modules/desk", "modules/ask",
   "crypto", "sync", "parsers", "connectors/quotes",
   "desktop/src-tauri", "tests/acceptance",
 ]
@@ -41,6 +41,7 @@ lt-household = { path = "modules/household" }
 lt-tax = { path = "modules/tax" }
 lt-invoice = { path = "modules/invoice" }
 lt-desk = { path = "modules/desk" }
+lt-ask = { path = "modules/ask" }
 lt-radar = { path = "modules/radar" }
 lt-insights = { path = "modules/insights" }
 lt-sim = { path = "modules/sim" }

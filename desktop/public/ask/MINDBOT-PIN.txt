@@ -1,0 +1,11 @@
+commit 4f71e29fad00dc6ecc7e6d20ebfd3cae4da6f68e
+MindBot pinned for LifeThrift's Ask.
+repo     github.com/adeeb111/MindBot
+version  1.1.0 (dist/mindbot/package.json)
+built    node ask/build.mjs <checkout>: build-lib -> public/ask/mindbot (368 files); site/chat-view, mind-view,
+         mind-map + ask/main.ts -> public/ask/app.js; site/style.css -> public/ask/mindbot.css
+tree     sha256 of every file's sha256, sorted by path: 6005a5d57fb66ead
+         check: node ask/build.mjs --check
+options  createMindBot({ host, space: 'lifethrift', store: <the vault>, autoStudy: false, languages: ['en'] })
+         no research engine, no model, no files: money questions go to Host.money (modules/ask).
+Never edit public/ask/mindbot, app.js or mindbot.css. To move the pin: check out the new commit, run this again.

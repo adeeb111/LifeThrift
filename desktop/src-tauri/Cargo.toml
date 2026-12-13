@@ -30,6 +30,7 @@ lt-parsers.workspace = true
 lt-quotes.workspace = true
 lt-invoice.workspace = true
 lt-desk.workspace = true
+lt-ask.workspace = true
 rusqlite.workspace = true
 zeroize.workspace = true
 base64 = "0.22"

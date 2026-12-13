@@ -14,7 +14,7 @@
       { "label": "main", "title": "LifeThrift", "width": 1280, "height": 820, "minWidth": 960, "minHeight": 640 }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src blob:; base-uri 'none'; form-action 'none'",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'",
       "freezePrototype": true
     }
   },

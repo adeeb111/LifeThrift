@@ -278,3 +278,7 @@ svg.chart .alt { fill: none; stroke: var(--warn); stroke-width: 2; stroke-dashar
 .todo:last-of-type, .lt-line:last-child { border-bottom: 0; }
 .lt-val { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .chip.row-chip { flex-direction: row; align-items: center; gap: 10px; }
+
+/* Ask: MindBot's screens in a frame that fills the main area */
+main:has(> .page-root > .ask-frame) { padding: 0; overflow: hidden; }
+.ask-frame { display: block; width: 100%; height: 100vh; border: 0; background: var(--bg); }
