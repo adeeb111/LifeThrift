@@ -39,6 +39,7 @@ fn date(s: &str) -> Option<NaiveDate> {
         .or_else(|_| NaiveDate::parse_from_str(t, "%m/%d/%Y"))
         .or_else(|_| NaiveDate::parse_from_str(t, "%d/%m/%Y"))
         .ok()
+        .filter(|d| (1900..=2200).contains(&chrono::Datelike::year(d)))
 }
 
 pub fn parse(bytes: &[u8], fallback: Currency) -> Result<Vec<AmazonOrder>, ParseError> {
@@ -53,8 +54,8 @@ pub fn parse(bytes: &[u8], fallback: Currency) -> Result<Vec<AmazonOrder>, Parse
     let status = col(&headers, &["order status"]);
     let mut orders: BTreeMap<String, AmazonOrder> = BTreeMap::new();
     for (n, rec) in rdr.records().enumerate() {
-        if n > 200_000 {
-            break;
+        if n >= 200_000 {
+            return Err(ParseError::TooLarge("more than 200,000 rows".into()));
         }
         let Ok(rec) = rec else { continue };
         let get = |i: Option<usize>| i.and_then(|i| rec.get(i)).unwrap_or("").trim().to_string();
@@ -68,7 +69,8 @@ pub fn parse(bytes: &[u8], fallback: Currency) -> Result<Vec<AmazonOrder>, Parse
         let cancelled = get(status).to_lowercase().contains("cancel");
         let o = orders.entry(oid.clone()).or_insert(AmazonOrder { order_id: oid, date: d, total: Money::zero(c), items: vec![], cancelled });
         o.cancelled &= cancelled;
-        o.total = Money::from_minor(o.total.minor + amount.minor, c);
+        // Rows in one order sharing a currency is Amazon's; a mixed or overflowing order is refused.
+        o.total = o.total.checked_add(amount).map_err(|e| ParseError::Format(format!("order {}: {e}", o.order_id)))?;
         o.items.push(AmazonItem { name: get(name).chars().take(200).collect(), quantity: { let q = get(qty); if q.is_empty() { "1".into() } else { q } }, total: amount });
     }
     let mut out: Vec<AmazonOrder> = orders.into_values().filter(|o| !o.cancelled && o.total.minor > 0).collect();

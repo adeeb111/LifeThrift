@@ -49,8 +49,15 @@ pub fn anonymise(lines: &[TextLine], seed: u64) -> String {
     let map = digit_map(seed);
     let mut out = String::from("# LifeThrift anonymised statement layout. Names and numbers are scrambled.\n# Read it through before sharing.\n");
     for l in lines {
-        let masked: Vec<String> = l.text.split(' ').map(|w| mask_word(w, &map)).collect();
-        out.push_str(&masked.join(" "));
+        // Straight into the output: a long run of spaces would otherwise become millions of Strings.
+        for (i, w) in l.text.split(' ').enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            if !w.is_empty() {
+                out.push_str(&mask_word(w, &map));
+            }
+        }
         out.push('\n');
     }
     out

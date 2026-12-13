@@ -50,14 +50,20 @@ fn price(s: &str, cur: Currency) -> Option<Money> {
         return None;
     }
     let frac = format!("{frac:0<8}");
-    let cents = whole.parse::<i64>().ok()?.checked_mul(100)? + frac[..2].parse::<i64>().ok()? + i64::from(frac[2..].parse::<u64>().ok()? >= 500_000);
-    Some(Money::from_minor(cents, cur))
+    let cents = whole.parse::<i64>().ok()?.checked_mul(100)?.checked_add(frac[..2].parse::<i64>().ok()? + i64::from(frac[2..].parse::<u64>().ok()? >= 500_000))?;
+    // Same ceiling as Money::parse (a trillion).
+    (cents <= lt_core::money::MAX_UNITS * 100).then(|| Money::from_minor(cents, cur))
+}
+
+/// Years outside 1900-2200 are a misread, not a date.
+fn plausible(d: &NaiveDate) -> bool {
+    (1900..=2200).contains(&chrono::Datelike::year(d))
 }
 
 /// "Nov 20, 2026", "November 20, 2026", "December 1, 2026"
 fn long_date(s: &str) -> Option<NaiveDate> {
     let s = s.replace(',', "");
-    ["%b %d %Y", "%B %d %Y"].iter().find_map(|f| NaiveDate::parse_from_str(s.trim(), f).ok())
+    ["%b %d %Y", "%B %d %Y"].iter().find_map(|f| NaiveDate::parse_from_str(s.trim(), f).ok()).filter(plausible)
 }
 
 /// First "Nov 3, 2026" / "November 3 2026" anywhere in the text.
@@ -278,7 +284,9 @@ fn one(raw: &[u8], cur: Currency) -> Option<Item> {
         .date()
         .and_then(|d| DateTime::from_timestamp(d.to_timestamp(), 0))
         .map(|d| d.date_naive())
-        .or_else(|| first_date(&String::from_utf8_lossy(raw)))
+        // A garbage Date header can land in the year 10000: use the body's date instead.
+        .filter(plausible)
+        .or_else(|| first_date(&String::from_utf8_lossy(raw)).filter(plausible))
         .unwrap_or_else(|| chrono::Local::now().date_naive());
     Some(Item { notice: classify(&subject, &from, sent, &body, cur), subject, from })
 }
@@ -324,7 +332,7 @@ mod msg {
             p.get(32..)?.chunks_exact(16).find(|e| u16::from_le_bytes([e[0], e[1]]) == 0x0040 && u16::from_le_bytes([e[2], e[3]]) == 0x0039).and_then(|e| {
                 let ft = u64::from_le_bytes(e[8..16].try_into().ok()?);
                 let secs = (ft / 10_000_000).checked_sub(11_644_473_600)? as i64;
-                chrono::DateTime::from_timestamp(secs, 0).map(|d| d.date_naive())
+                chrono::DateTime::from_timestamp(secs, 0).map(|d| d.date_naive()).filter(super::plausible)
             })
         });
         Some(Msg { subject, from, sent, body })

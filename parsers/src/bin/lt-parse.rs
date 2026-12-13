@@ -9,12 +9,29 @@ use lt_parsers::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+/// What the app sees when a reader panics: never the panic text (it holds source paths).
+const PANIC_REPLY: &str = r#"{"ok":false,"error":"couldn't read this file"}"#;
+
 fn main() {
+    // Quiet panics. Release builds abort on panic, so there the hook itself sends the reply
+    // and exits before the abort; debug builds unwind into catch_unwind below.
+    std::panic::set_hook(Box::new(|_| {
+        if cfg!(panic = "abort") {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{PANIC_REPLY}");
+            let _ = out.flush();
+            std::process::exit(2);
+        }
+    }));
     let args: Vec<String> = std::env::args().collect();
-    let out = run(&args);
-    let v = match out {
-        Ok(v) => json!({ "ok": true, "result": v }),
-        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    let v = match std::panic::catch_unwind(|| run(&args).map_err(|e| e.to_string())) {
+        Ok(Ok(v)) => json!({ "ok": true, "result": v }),
+        Ok(Err(e)) => json!({ "ok": false, "error": e }),
+        Err(_) => {
+            println!("{PANIC_REPLY}");
+            std::process::exit(2);
+        }
     };
     println!("{v}");
 }

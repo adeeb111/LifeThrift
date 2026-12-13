@@ -73,7 +73,8 @@ fn read_all(bytes: &[u8]) -> Result<Vec<Vec<String>>> {
             continue;
         }
         out.push(row);
-        if out.len() > 200_000 {
+        // 200,000 transactions plus a header row.
+        if out.len() > 200_001 {
             return Err(ParseError::TooLarge("more than 200,000 rows".into()));
         }
     }

@@ -109,7 +109,7 @@ fn parse_date(s: &str, day_first: bool) -> Option<NaiveDate> {
     for f in if day_first { &eu[..] } else { &us[..] } {
         if let Ok(d) = NaiveDate::parse_from_str(&cleaned, f) {
             // "%Y" happily reads "26" as the year 26; try the next format instead.
-            if d.year() < 1990 {
+            if d.year() < 1990 || d.year() > 2200 {
                 continue;
             }
             return Some(d);
@@ -293,7 +293,7 @@ pub fn parse(lines: &[TextLine], currency: Currency, today: NaiveDate) -> Draft 
         }
         if has(t, TAX_WORDS) && !has(t, &["tax incl", "taxable"]) {
             if let Some(p) = price {
-                tax_sum = Some(tax_sum.unwrap_or(0) + p.minor);
+                tax_sum = Some(tax_sum.unwrap_or(0).saturating_add(p.minor));
             }
             in_footer = true;
             continue;
@@ -371,25 +371,35 @@ pub fn parse(lines: &[TextLine], currency: Currency, today: NaiveDate) -> Draft 
     // "Patio set $40.00" followed by its parts ($30.00 + $10.00), parts counted in the set price.
     // Only when the printed subtotal (or total − tax) shows the lines add up to too much,
     // and dropping the parts makes it exact. "Milk 6 / Bread 2 / Eggs 4" is left alone.
-    let target = subtotal.map(|x| x.minor).or_else(|| total.map(|t| t.minor - tax.map(|x| x.minor).unwrap_or(0)));
+    let target = subtotal.map(|x| x.minor as i128).or_else(|| total.map(|t| t.minor as i128 - tax.map(|x| x.minor as i128).unwrap_or(0)));
     if let Some(target) = target {
-        let net = |v: &[ReceiptLine]| v.iter().map(|l| l.amount.minor - l.discount.minor).sum::<i64>();
-        let mut trial = items.clone();
+        // One pass, keeping a running net (i128: no overflow) instead of re-adding every line per
+        // step; a set's parts are looked for in the next few lines only.
+        const MAX_PARTS: usize = 50;
+        let line_net = |l: &ReceiptLine| l.amount.minor as i128 - l.discount.minor as i128;
+        let mut net: i128 = items.iter().map(line_net).sum();
+        let mut kept: Vec<ReceiptLine> = Vec::with_capacity(items.len());
         let mut i = 0;
-        while i < trial.len() && net(&trial) > target {
-            let mut sum = 0;
-            let mut j = i + 1;
-            while j < trial.len() && sum < trial[i].amount.minor {
-                sum += trial[j].amount.minor;
-                j += 1;
-            }
-            if j > i + 2 && sum == trial[i].amount.minor && trial[i].amount.minor > 0 && net(&trial) - sum >= target {
-                trial.drain(i + 1..j);
+        while i < items.len() {
+            kept.push(items[i].clone());
+            if net > target {
+                let whole = items[i].amount.minor as i128;
+                let (mut sum, mut parts_net, mut j) = (0i128, 0i128, i + 1);
+                while j < items.len() && j - i <= MAX_PARTS && sum < whole {
+                    sum += items[j].amount.minor as i128;
+                    parts_net += line_net(&items[j]);
+                    j += 1;
+                }
+                if j > i + 2 && sum == whole && whole > 0 && net - sum >= target {
+                    net -= parts_net;
+                    i = j;
+                    continue;
+                }
             }
             i += 1;
         }
-        if net(&trial) == target {
-            items = trial;
+        if net == target {
+            items = kept;
         }
     }
     // Fuel and card-terminal receipts often have no item lines: keep the purchase as one line.
@@ -397,13 +407,13 @@ pub fn parse(lines: &[TextLine], currency: Currency, today: NaiveDate) -> Draft 
         if let Some(t) = total {
             // The line is what was paid before tax. A subtotal above that is the price before savings
             // ("Subtotal $20.00 / savings -$2.00 / Total $18.00"): keep both, the gap as the discount.
-            let paid = t.minor - tax.map(|x| x.minor).unwrap_or(0);
+            let paid = t.minor.saturating_sub(tax.map(|x| x.minor).unwrap_or(0));
             // The receipt's own subtotal is then the price before savings, not the sum after discounts that
             // the add-up check means by it: the discount carries the gap instead.
             let (amount, discount) = match subtotal {
                 Some(s) if s.minor > paid => {
                     subtotal = None;
-                    (s, Money::from_minor(s.minor - paid, currency))
+                    (s, Money::from_minor(s.minor.saturating_sub(paid), currency))
                 }
                 _ => (Money::from_minor(paid, currency), Money::zero(currency)),
             };
@@ -489,7 +499,7 @@ fn pharmacy(lines: &[TextLine], currency: Currency, today: NaiveDate, day_first:
     if items.is_empty() {
         problems.push("no prescriptions read".into());
     }
-    let total = (!items.is_empty()).then(|| Money::from_minor(items.iter().map(|i| i.amount.minor).sum(), currency));
+    let total = (!items.is_empty()).then(|| Money::from_minor(items.iter().fold(0i64, |a, i| a.saturating_add(i.amount.minor)), currency));
     let receipt = match (&merchant, date, total) {
         (Some(m), Some(d), Some(t)) => Some(Receipt { id: new_id(), document_id: None, merchant: m.clone(), purchased_on: d, currency, subtotal: None, tax: None, total: t, lines: items.clone() }),
         _ => None,

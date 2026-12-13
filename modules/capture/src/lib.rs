@@ -40,15 +40,17 @@ pub struct Receipt {
 impl Receipt {
     /// Lines minus discounts plus tax must equal the total, or the receipt stays in review.
     pub fn sums_match(&self) -> bool {
-        let lines: i64 = self.lines.iter().map(|l| l.amount.minor - l.discount.minor).sum();
-        let tax = self.tax.map(|t| t.minor).unwrap_or(0);
-        let gross: i64 = self.lines.iter().map(|l| l.amount.minor).sum();
+        // i128: a receipt read from a hostile file can hold amounts whose sum overflows i64.
+        let lines: i128 = self.lines.iter().map(|l| l.amount.minor as i128 - l.discount.minor as i128).sum();
+        let tax = self.tax.map(|t| t.minor as i128).unwrap_or(0);
+        let gross: i128 = self.lines.iter().map(|l| l.amount.minor as i128).sum();
+        let total = self.total.minor as i128;
         let exact = match self.subtotal {
-            Some(sub) => sub.minor == lines && sub.minor + tax == self.total.minor,
-            None => lines + tax == self.total.minor,
+            Some(sub) => sub.minor as i128 == lines && sub.minor as i128 + tax == total,
+            None => lines + tax == total,
         };
         // Lines already shown after the discount ("$10.00", "You save $2.00"): they add up on their own.
-        exact || (!self.lines.is_empty() && gross + tax == self.total.minor && self.subtotal.map_or(true, |s| s.minor == gross))
+        exact || (!self.lines.is_empty() && gross + tax == total && self.subtotal.map_or(true, |s| s.minor as i128 == gross))
     }
 }
 

@@ -24,6 +24,8 @@ lopdf = "0.34"
 pdf-extract = "0.7"
 mail-parser = "0.9"
 cfb = "0.10"
+# Already in the tree through lopdf: used to measure a PDF's streams before anything inflates them.
+flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections"] }
