@@ -223,7 +223,7 @@ fn kind_from(s: &str) -> AccountKind {
         Ok(recurring_all(v, lookback_days, today)?.into_iter().filter(|r| r.state == "active").collect())
     }
 
-    /// Spots subscriptions and bills: 3+ similar outflows to the same payee at a
+    /// Spots subscriptions and bills: 3+ similar outflows (2 a year apart) to the same payee at a
     /// steady interval, including ones you paused or cancelled.
     pub fn recurring_all(v: &Vault, lookback_days: i64, today: NaiveDate) -> Result<Vec<Recurring>> {
         let states: HashMap<String, String> = {
@@ -247,12 +247,17 @@ fn kind_from(s: &str) -> AccountKind {
         }
         let mut out = vec![];
         for (payee, mut list) in groups {
-            if list.len() < 3 {
+            if list.len() < 2 {
                 continue;
             }
             // Rows came sorted by raw text; "GYM 1111" and "GYM 2222" interleave by date.
             list.sort_by_key(|x| x.0);
             let gaps: Vec<i64> = list.windows(2).map(|w| (w[1].0 - w[0].0).num_days()).collect();
+            // Two charges are enough only a year apart: a yearly plan has just two in two years of records, and
+            // would otherwise never be found (so no heads-up before it renews).
+            if list.len() == 2 && !(350..=380).contains(&gaps[0]) {
+                continue;
+            }
             let mut sorted = gaps.clone();
             sorted.sort();
             let median = sorted[sorted.len() / 2];

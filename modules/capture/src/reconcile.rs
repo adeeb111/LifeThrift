@@ -105,13 +105,38 @@ pub fn find_matches(v: &mut Vault) -> Result<Vec<Suggestion>> {
             }
         }
 
-        for (i, a) in txns.iter().enumerate() {
-            for b in txns.iter().skip(i + 1) {
+        // Every rule below pairs lines of the same size (equal, or one in and one out): compare only those. Comparing
+        // every line with every other within 5 days was ~1M pairs on a three-year vault (8 s after each import).
+        let names: Vec<String> = txns.iter().map(|t| lt_money::merchants::clean_name(&t.cp)).collect();
+        let mut by_size: std::collections::HashMap<(&str, i64), Vec<usize>> = std::collections::HashMap::new();
+        for (i, t) in txns.iter().enumerate() {
+            by_size.entry((t.currency.as_str(), t.amount.abs())).or_default().push(i);
+        }
+        // A shop where the same amount comes more than once a day, on several days, is a habit (two bus fares,
+        // two coffees), not a double charge: those aren't raised.
+        let mut repeat_days: std::collections::HashMap<(&str, &str, i64), std::collections::HashSet<NaiveDate>> = std::collections::HashMap::new();
+        for idx in by_size.values() {
+            for (k, &i) in idx.iter().enumerate() {
+                for &j in &idx[k + 1..] {
+                    let (a, b) = (&txns[i], &txns[j]);
+                    if b.date != a.date {
+                        break;
+                    }
+                    if a.account == b.account && a.amount == b.amount && a.amount < 0 && names[i] == names[j] {
+                        repeat_days.entry((a.account.as_str(), names[i].as_str(), a.amount)).or_default().insert(a.date);
+                    }
+                }
+            }
+        }
+        let mut groups: Vec<&Vec<usize>> = by_size.values().collect();
+        groups.sort_by_key(|g| g[0]);
+        for idx in groups {
+          for (k, &i) in idx.iter().enumerate() {
+            let a = &txns[i];
+            for &j in &idx[k + 1..] {
+                let b = &txns[j];
                 if (b.date - a.date).num_days() > 5 {
                     break;
-                }
-                if a.currency != b.currency {
-                    continue;
                 }
                 // 2. Money out of one account and the same amount into another: a transfer
                 //    (including paying off a credit card).
@@ -124,7 +149,8 @@ pub fn find_matches(v: &mut Vault) -> Result<Vec<Suggestion>> {
                 // 3b. Same charge several times on the same day from the same file:
                 //     could be real (three bus tickets) or a double charge. You decide.
                 if a.account == b.account && a.amount == b.amount && a.amount < 0 && a.source == b.source && a.date == b.date
-                    && lt_money::merchants::clean_name(&a.cp) == lt_money::merchants::clean_name(&b.cp)
+                    && names[i] == names[j]
+                    && repeat_days.get(&(a.account.as_str(), names[i].as_str(), a.amount)).map_or(0, |d| d.len()) < 3
                 {
                     push("txn", &a.id, "txn", &b.id, "charged again the same day for the same amount".into(), 0.55);
                 }
@@ -136,6 +162,7 @@ pub fn find_matches(v: &mut Vault) -> Result<Vec<Suggestion>> {
                     }
                 }
             }
+          }
         }
 
         let kept = v.with_local_tx(|tx| {
@@ -174,7 +201,74 @@ pub fn find_matches(v: &mut Vault) -> Result<Vec<Suggestion>> {
         for (l, r) in &sure {
             v.execute(crate::CaptureCmd::ResolveMatch { left_kind: "transfer".into(), left_id: l.clone(), right_kind: "txn".into(), right_id: r.clone(), accept: true }.into_command())?;
         }
-        kept.retain(|s| !(s.left_kind == "transfer" && sure.iter().any(|(l, r)| *l == s.left_id && *r == s.right_id)));
+        let sure: std::collections::HashSet<(String, String)> = sure.into_iter().collect();
+        kept.retain(|s| !(s.left_kind == "transfer" && sure.contains(&(s.left_id.clone(), s.right_id.clone()))));
+        link_refunds(v)?;
         kept.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
         Ok(kept)
     }
+
+/// Money back from a shop you paid is linked to that purchase, so it comes off spending instead of counting as
+/// income: a purchase of the same amount there in the 180 days before, or else the latest bigger one in the 60
+/// days before (part of an order returned). Pay, transfers, card payments and income are never refunds; neither
+/// is anything you already sorted as income or a transfer. Nothing found: left as it is.
+pub fn link_refunds(v: &mut Vault) -> Result<usize> {
+    let words = |s: &str| format!(" {} ", s.to_uppercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    const NOT: [&str; 9] = [" TRANSFER ", " PAYROLL ", " PAYMENT ", " PAY ", " DEPOSIT ", " INTEREST ", " SALARY ", " E TRANSFER ", " ETRANSFER "];
+    let back: Vec<(String, String, NaiveDate, i64, String)> = {
+        let mut st = v.conn().prepare(
+            "SELECT t.id, t.counterparty, t.posted_on, t.amount_minor, t.currency FROM txn t
+             WHERE t.status!='void' AND t.refund_of IS NULL AND t.transfer_group IS NULL AND t.amount_minor>0 AND t.counterparty IS NOT NULL
+               AND (t.category_id IS NULL OR t.category_id NOT IN (SELECT id FROM category WHERE kind IN ('transfer','income')))",
+        )?;
+        let r = st.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, NaiveDate::parse_from_str(&r.get::<_, String>(2)?, "%Y-%m-%d").unwrap_or_default(), r.get(3)?, r.get(4)?))
+        })?.collect::<std::result::Result<Vec<_>, _>>()?;
+        r
+    };
+    let back: Vec<_> = back.into_iter().filter(|b| { let w = words(&b.1); !NOT.iter().any(|n| w.contains(n)) }).collect();
+    if back.is_empty() {
+        return Ok(0);
+    }
+    // Purchases by shop: (day, amount out, id), oldest first.
+    let mut paid: std::collections::HashMap<(String, String), Vec<(NaiveDate, i64, String)>> = std::collections::HashMap::new();
+    {
+        let mut st = v.conn().prepare(
+            "SELECT id, counterparty, posted_on, amount_minor, currency FROM txn
+             WHERE status!='void' AND transfer_group IS NULL AND refund_of IS NULL AND amount_minor<0 AND counterparty IS NOT NULL ORDER BY posted_on",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?)))?;
+        for row in rows {
+            let (id, who, on, minor, cur) = row?;
+            let name = lt_money::merchants::clean_name(&who);
+            if name.is_empty() {
+                continue;
+            }
+            let on = NaiveDate::parse_from_str(&on, "%Y-%m-%d").unwrap_or_default();
+            paid.entry((name, cur)).or_default().push((on, -minor, id));
+        }
+    }
+    let mut used: std::collections::HashSet<String> = {
+        let mut st = v.conn().prepare("SELECT refund_of FROM txn WHERE refund_of IS NOT NULL")?;
+        let r = st.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<_, _>>()?;
+        r
+    };
+    let mut links = vec![];
+    for (id, who, on, minor, cur) in back {
+        let name = lt_money::merchants::clean_name(&who);
+        let Some(buys) = paid.get(&(name, cur)) else { continue };
+        let before = |days: i64| -> Vec<&(NaiveDate, i64, String)> {
+            buys.iter().rev().filter(|(d, _, pid)| *d <= on && (on - *d).num_days() <= days && !used.contains(pid)).collect()
+        };
+        let pick = before(180).into_iter().find(|(_, m, _)| *m == minor).or_else(|| before(60).into_iter().find(|(_, m, _)| *m > minor)).map(|(_, _, pid)| pid.clone());
+        if let Some(pid) = pick {
+            used.insert(pid.clone());
+            links.push((id, pid));
+        }
+    }
+    let n = links.len();
+    for (refund_txn, original_txn) in links {
+        v.execute(lt_money::MoneyCmd::LinkRefund { refund_txn, original_txn }.into_command())?;
+    }
+    Ok(n)
+}

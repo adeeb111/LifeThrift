@@ -342,15 +342,18 @@ fn squash(s: &str) -> String {
 /// Known brand for a statement line, if any. Patterns match on word starts, so
 /// "IGA" doesn't hit "VIGA" and "METRO" doesn't hit "METROPOLITAN".
 pub fn brand(raw: &str) -> Option<&'static Brand> {
-    let line = squash(raw);
-    BRANDS.iter().find(|b| {
-        b.patterns.iter().any(|p| {
+    // The patterns, squashed once (squashing ~1,100 of them on every line was most of the cost of a big vault):
+    // (brand, text to find). Patterns ending in a space ("IGA ") must be a whole word; others may run on ("PETROCAN...").
+    static PATS: std::sync::OnceLock<Vec<(usize, String)>> = std::sync::OnceLock::new();
+    let pats = PATS.get_or_init(|| {
+        BRANDS.iter().enumerate().flat_map(|(i, b)| b.patterns.iter().map(move |p| {
             let pat = squash(p);
             let pat = pat.trim_end();
-            // Patterns ending in a space ("IGA ") must be a whole word; others may run on ("PETROCAN...").
-            if p.ends_with(' ') { line.contains(&format!("{pat} ")) } else { line.contains(pat) }
-        })
-    })
+            (i, if p.ends_with(' ') { format!("{pat} ") } else { pat.to_string() })
+        })).collect()
+    });
+    let line = squash(raw);
+    pats.iter().find(|(_, p)| line.contains(p.as_str())).map(|(i, _)| &BRANDS[*i])
 }
 
 /// Words that are noise on statement lines.
@@ -363,6 +366,23 @@ const NOISE: &[&str] = &[
 
 /// One clean display name for a statement line.
 pub fn clean_name(raw: &str) -> String {
+    // The same statement text comes back thousands of times in a few years of records: remember the answer.
+    thread_local!(static SEEN: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default());
+    if let Some(n) = SEEN.with(|m| m.borrow().get(raw).cloned()) {
+        return n;
+    }
+    let n = clean_name_uncached(raw);
+    SEEN.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 20_000 {
+            m.clear();
+        }
+        m.insert(raw.to_string(), n.clone());
+    });
+    n
+}
+
+fn clean_name_uncached(raw: &str) -> String {
     if let Some(b) = brand(raw) {
         return b.name.to_string();
     }
