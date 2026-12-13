@@ -126,7 +126,8 @@ pub fn merchants(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency, limit
         sample.entry(name.clone()).or_insert_with(|| match_pattern(p));
         let e = g.entry(name).or_insert((0, 0, *d, HashMap::new()));
         e.0 += amt;
-        e.1 += usize::from(*first);
+        // Payments only: money back from the shop (a linked refund) lowers the total but isn't a payment.
+        e.1 += usize::from(*first && *amt > 0);
         e.2 = e.2.max(*d);
         if let Some(c) = cat {
             *e.3.entry(c.clone()).or_default() += 1;

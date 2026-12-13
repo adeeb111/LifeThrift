@@ -275,6 +275,29 @@ fn spend(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Opt
         why.extend(change(total, then, cur));
         return Ok(said(format!("{} on {kind} {label}.", fmt(Money::from_minor(total, cur))), why, None));
     }
+    // A shop whose money all came back nets to nothing, so it isn't on the list: say so, not "no such shop".
+    {
+        let al = lt_money::spending::aliases(v)?;
+        let mut st = v.conn().prepare(
+            "SELECT counterparty, amount_minor, refund_of IS NOT NULL FROM txn WHERE status!='void' AND transfer_group IS NULL
+               AND counterparty IS NOT NULL AND currency=?3 AND posted_on BETWEEN ?1 AND ?2 AND (amount_minor<0 OR refund_of IS NOT NULL)",
+        )?;
+        let rows = st.query_map(params![from.to_string(), to.to_string(), cur.code()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut name = None;
+        let (mut paid, mut back) = (0i64, 0i64);
+        for (who, m, refund) in rows {
+            let n = lt_money::spending::display_name(&al, &who);
+            if fits(&n, about) {
+                if m < 0 { paid -= m } else if refund { back += m }
+                name.get_or_insert(n);
+            }
+        }
+        if let Some(n) = name.filter(|_| paid > 0) {
+            let why = vec![format!("{} paid, {} back", fmt(Money::from_minor(paid, cur)), fmt(Money::from_minor(back, cur)))];
+            return Ok(said(format!("{} at {n} {label}.", fmt(Money::from_minor((paid - back).max(0), cur))), why, None));
+        }
+    }
     let year_ago = today - Duration::days(365);
     if lt_money::spending::merchants(v, year_ago, today, cur, 500)?.iter().any(|m| fits(&m.name, about)) {
         return Ok(said(format!("Nothing at {about} {label}."), vec![], None));

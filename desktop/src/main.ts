@@ -134,7 +134,7 @@ async function shell() {
       h("button", { class: "btn icon ghost", title: "Lock", "aria-label": "Lock", onclick: async () => { await flushNote?.(); await flushAsk(); await call("lock"); lockedByHand = true; showLock(); } }, icon("lock"))),
   );
   mainEl = h("main", {});
-  askEl = h("main", { class: "ask-main", hidden: true });
+  askEl = h("div", { class: "ask-main", hidden: true });
   app.replaceChildren(nav, mainEl, askEl);
   await refreshNav();
   go(current);
