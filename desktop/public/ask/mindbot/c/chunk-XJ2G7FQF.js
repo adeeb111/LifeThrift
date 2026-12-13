@@ -1,0 +1,1 @@
+import{b as e}from"./chunk-EHTNDRPS.js";var n={steps:[],heard:[],fixed:[],questions:[],notes:[],name:"",followUp:!1},r=async(t,o={})=>await e().understand?.(t,o)??n,a=async t=>{try{return await e().labelOf?.(t)??t}catch{return t}};export{r as a,a as b};

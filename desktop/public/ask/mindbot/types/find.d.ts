@@ -37,6 +37,21 @@ export declare function terms(text: string): string[];
 export declare function rootOf(w: string): string;
 /** A word without its ending, so "invoices", "invoiced" and "invoicing" are found as one. */
 export declare function stem(w: string): string;
+export declare class Counts {
+    private readonly v;
+    private readonly ids;
+    private readonly n;
+    private constructor();
+    static of(words: string[]): Counts;
+    get size(): number;
+    private at;
+    get(w: string): number | undefined;
+    has(w: string): boolean;
+    keys(): IterableIterator<string>;
+    /** Each word, without making an iterator (the count of every word in every piece, on every question). */
+    eachWord(fn: (w: string) => void): void;
+    [Symbol.iterator](): IterableIterator<[string, number]>;
+}
 /** What the folder index (folder-index.ts) knows of all its files, for scoring a question over only the few files it
  *  loaded: how many pieces it has and their total length, the words the question may use (in the order they were first
  *  indexed) with how many pieces hold each, and the paths of the files it loaded. With it, a passage scores exactly as
@@ -55,7 +70,7 @@ export declare const pieces: (d: Doc) => {
     where: string;
     page?: number;
     text: string;
-    tf: Map<string, number>;
+    tf: Counts;
     len: number;
 }[];
 /** Every word whose first letter a question word may lead the search to (itself, the words that ask the same thing,
@@ -68,9 +83,6 @@ export declare function groupsOf(qs: string[], df: Map<string, number>): {
     fixed: [string, string][];
     lw: Map<string, number>;
 };
-/** The passages that best fit the question, best first. `covered` is the share of the question's words the passage
- *  has (1 = all of them). Fixed words are reported, so the answer can say "read as". `corpus`: the folder index's
- *  figures, when `docs` holds only the files it loaded for this question (useCorpus sets them for a turn). */
 export declare function retrieve(docs: Doc[], question: string, k?: number, m?: Meaning | null, corpus?: Corpus | null): Passage[] & {
     fixed: [string, string][];
     absent: string[];
@@ -162,12 +174,7 @@ export type Intent = 'ask' | 'act' | 'find' | 'hello' | 'help';
 /** A question to answer, files to find, something to do with files, or a greeting. Doing wins when the message asks for
  *  bricks ("combine...", "make ... searchable"); a question shape wins otherwise. */
 export declare function intent(text: string, hasSteps: boolean, doing?: RegExp): Intent;
-/** Words that ask for something to be done, when the app gives none of its own (Host.doingWords): the common ones,
- *  for an app that runs checks or changes its settings, and PDFBrick's file verbs. */
-export declare const DOING_WORDS: string[];
-/** The doing words as one pattern, whole words only, any case. */
-export declare const doingPattern: (words: readonly string[]) => RegExp;
-export declare const DOING_VERBS: RegExp;
+export { DOING_WORDS, doingPattern, DOING_VERBS } from './words';
 /** The part of a request that names which files ("put all March invoices in one sheet" -> "march invoices"): what is
  *  left once the doing words are taken out. */
 export declare function subjectOf(text: string, brickWords: Set<string>): string;

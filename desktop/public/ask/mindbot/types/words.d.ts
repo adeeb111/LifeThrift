@@ -28,3 +28,9 @@ export interface Token {
 export declare function tokens(text: string): Token[];
 /** Where a phrase is said: the index of its first word, or -1. Its words in order, with at most one word between. */
 export declare function findPhrase(ws: string[], phrase: string): number;
+/** Words that ask for something to be done, when the app gives none of its own (Host.doingWords): the common ones,
+ *  for an app that runs checks or changes its settings, and PDFBrick's file verbs. */
+export declare const DOING_WORDS: string[];
+/** The doing words as one pattern, whole words only, any case. */
+export declare const doingPattern: (words: readonly string[]) => RegExp;
+export declare const DOING_VERBS: RegExp;

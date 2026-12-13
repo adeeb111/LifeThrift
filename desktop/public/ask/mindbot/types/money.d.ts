@@ -13,9 +13,12 @@ export interface Period {
     to: Date;
     said: string;
 }
-/** The stretch of time a question names, counted on this device's clock. Null when it names none. */
-export declare function periodOf(text: string, now: Date): Period | null;
-/** A question about the person's own money, read into its parts. Null when it isn't one. */
+/** The stretch of time a question names, counted on this device's clock. Null when it names none. A stretch that is
+ *  going on ("this week", "this month", "this year") ends today when the question looks back (what was spent) and at
+ *  its end when it looks ahead (what is due, a goal): `ahead`. */
+export declare function periodOf(text: string, now: Date, ahead?: boolean): Period | null;
+/** A question about the person's own money, read into its parts. Null when it isn't one. In an app that gives money(),
+ *  a money question is the person's own unless it is about someone else (whose.ts: "the average Canadian"). */
 export declare function moneyQuestion(text: string, now: Date): MoneyQuestion | null;
 /** An answer in MindBot's shape: the short answer first, then why, in at most three short lines. */
 export declare function moneyWords(s: MoneySaid): string;

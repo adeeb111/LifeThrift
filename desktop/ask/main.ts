@@ -9,17 +9,45 @@ import { mindShell, chatHooks, type Shell } from 'mindbot-site/mind-view';
 import { askedTwice } from 'mindbot-site/ask-twice';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const lt: Bridge | undefined = (window.parent as any)?.ltAsk;
 const fine = $('fine');
+
+/* Ask has its own origin (LifeThrift's ask:// protocol): it reaches LifeThrift only by message, to the page that holds
+   it, and only for money(), load() and save(). Shown anywhere else (no LifeThrift around it), it does nothing. */
+const host = location.ancestorOrigins?.[0];
+const inApp = window.parent !== window && !!host && /^(http:\/\/localhost:5173|https?:\/\/tauri\.localhost|tauri:\/\/localhost)$/.test(host);
+let theme = new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';
+const pending = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
+let nextId = 1;
+const ask = (method: string, arg?: unknown) => new Promise<any>((ok, no) => {
+  const id = nextId++;
+  pending.set(id, { ok, no });
+  window.parent.postMessage({ lt: 'call', id, method, arg }, host!);
+});
+let onFlush: () => Promise<void> = async () => {};
+const setTheme = (t: string) => { document.documentElement.dataset.theme = t === 'dark' ? 'lt-dark' : 'lt'; };
+if (inApp) {
+  addEventListener('message', (e: MessageEvent) => {
+    if (e.source !== window.parent || e.origin !== host || typeof e.data !== 'object' || !e.data) return;
+    const m = e.data;
+    if (m.lt === 'reply') { const p = pending.get(m.id); pending.delete(m.id); if (p) m.ok ? p.ok(m.value) : p.no(new Error(String(m.error))); }
+    else if (m.lt === 'theme') { theme = m.theme === 'dark' ? 'dark' : 'light'; setTheme(theme); }
+    else if (m.lt === 'flush') void onFlush().finally(() => window.parent.postMessage({ lt: 'flushed', id: m.id }, host!));
+  });
+  // This origin is Ask's alone and keeps nothing between visits.
+  try { localStorage.clear(); sessionStorage.clear(); indexedDB.deleteDatabase('lifethrift-ask'); } catch { /* none */ }
+}
+const lt: Bridge | undefined = inApp ? {
+  money: q => ask('money', q), load: () => ask('load'), save: all => ask('save', all), theme: () => theme,
+} : undefined;
 
 if (!lt) {
   fine.textContent = 'Open Ask from LifeThrift.';
   $<HTMLTextAreaElement>('q').placeholder = '';
 } else {
-  document.documentElement.dataset.theme = lt.theme() === 'dark' ? 'lt-dark' : 'lt';
+  setTheme(lt.theme());
   const kept = await lt.load();
   const vs = vaultStore(kept, all => lt.save(all), () => { fine.textContent = "Couldn't save what Ask learned to the vault."; fine.classList.add('warn'); });
-  (window as any).ltFlush = vs.flush;
+  onFlush = vs.flush;
   addEventListener('pagehide', () => void vs.flush());
 
   const bot = mindbot.createMindBot({ host: makeHost(lt), space: 'lifethrift', store: vs.store, autoStudy: false, languages: ['en'] });
@@ -33,7 +61,7 @@ if (!lt) {
   greet.querySelectorAll('p')[2].textContent = CLEARS;
   const view = chatView({
     chat: $('chat'), form: $<HTMLFormElement>('ask'), q, bot: Promise.resolve(bot), docs: async () => [],
-    storageKey: 'lifethrift.ask.chat', empty: greet.outerHTML, onBusy: hooks.onBusy,
+    storageKey: 'lifethrift.ask.chat', keep: 'none', empty: greet.outerHTML, onBusy: hooks.onBusy,
     afterTurn: t => { hooks.afterTurn(t); void vs.flush(); }, chipsFor: t => hooks.chipsFor(t),
   });
   shell = mindShell({ bot: Promise.resolve(bot), q, bar: $('bar'), chat: $('chat'), words: { mapEmpty: MAP_EMPTY } });

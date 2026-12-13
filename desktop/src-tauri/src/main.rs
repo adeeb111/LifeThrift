@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod ask_origin;
 mod backup;
 mod email;
 mod keys;
@@ -21,6 +22,8 @@ pub struct AppState {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Ask (MindBot) runs on its own origin: it can't reach the app's API, only the four calls the Ask page passes it.
+        .register_uri_scheme_protocol("ask", ask_origin::serve)
         .manage(AppState { session: Mutex::new(None), data_dir: Mutex::new(None), pacer: Mutex::new(lt_quotes::Pacer::default()) })
         .setup(|app| {
             use tauri::Manager;

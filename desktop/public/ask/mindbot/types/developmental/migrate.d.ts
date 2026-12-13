@@ -52,7 +52,6 @@ export declare function personOf(text: string): {
 export declare function cardFact(c: Card): Item | null;
 /** Moves up to `budget` items not in the store yet. True when nothing is left to move (and the marker says so). */
 export declare function step(budget?: number): boolean;
-/** Whether Ask reads the one store now. The first call in a namespace moves a step if the move isn't done. */
 export declare function migrated(): boolean;
 export declare const migration: () => Marker | null;
 /** memory.ts saving life, glossary or pins: the store holds just this set (and the facts named in notes). */

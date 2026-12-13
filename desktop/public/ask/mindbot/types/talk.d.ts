@@ -1,19 +1,11 @@
+import { asks, teaches, problem, onlyGreeting } from './turn';
+export { asks, teaches, problem, onlyGreeting };
 export interface Talk {
     text: string;
     key: string;
 }
 /** A message about the files, a tool or a number is not small talk: "my table keeps breaking" is about the table. */
 export declare function techy(text: string): boolean;
-/** A sentence that teaches (a condition, a cause, a rule for every one, an order to remember): a lesson to keep. */
-export declare function teaches(text: string): boolean;
-/** A question, with or without its "?": it starts with a question word, a verb that asks ("is", "do", "can"...), or
- *  "any" / "anything" ("any errors on port 2"). Never kept as a lesson or a fact. One reading for every place that
- *  keeps (chat.ts, lessons.ts learn): two copies had drifted apart (Topogram pilot MB-T07). */
-export declare function asks(text: string): boolean;
-/** A problem said as a statement ("teams calls keep freezing", "my disk is full", "no internet but wifi says
- *  connected"): a request for help, never something to keep as a fact or a lesson. Read by how trouble is said, not by
- *  what has it; a sentence that teaches (a condition, a cause, a rule about every one) is not a problem report. */
-export declare function problem(text: string): boolean;
 export declare const SAY: Record<string, string[]>;
 /** What Ask calls you: the name you gave it ("call me Adeeb"), or nothing. */
 export declare const addr: () => string;
@@ -40,9 +32,6 @@ export declare function reply(text: string, now?: Date): Talk | null;
 /** What Ask costs and which languages it speaks: a fixed line, or null (T77-16). */
 export declare function product(text: string): Talk | null;
 /** "hi, what is the rent?": a short greeting back, and the rest of the message to answer. */
-/** Whether a message is a greeting and nothing else ("hello", "hi there!"): what greeting() reads as one, without
- *  choosing a line. Readers of facts, names and instructions have nothing to read in it. */
-export declare function onlyGreeting(text: string): boolean;
 export declare function greeting(text: string): {
     line: string;
     rest: string;
