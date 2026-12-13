@@ -9,7 +9,7 @@
 //! is one device-local meta value (`MIND_KEY`), inside the encrypted vault and never synced.
 
 use chrono::{Datelike, Duration, NaiveDate};
-use lt_core::{Command, CoreError, Currency, Feature, FxRate, Money, Outcome, Result, Vault};
+use lt_core::{find_rate, Command, CoreError, Currency, Feature, FxRate, Money, Outcome, Result, Rounding, Vault};
 use rusqlite::{params, Transaction};
 use serde::{Deserialize, Serialize};
 
@@ -80,7 +80,7 @@ fn said(answer: String, why: Vec<String>, check: Option<String>) -> Option<Said>
 pub fn answer(v: &Vault, today: NaiveDate, cur: Currency, rates: &[FxRate], q: &Question) -> Result<Option<Said>> {
     match q.kind.as_str() {
         "spend" => spend(v, today, cur, q),
-        "afford" => afford(v, today, cur, q),
+        "afford" => afford(v, today, cur, rates, q),
         "due" => due(v, today, cur, q),
         "refund" => refund(v, today, cur, q),
         "goal" => goal(v, today, cur, q),
@@ -148,6 +148,32 @@ fn fits(name: &str, about: &str) -> bool {
     !a.is_empty() && !n.is_empty() && (n == a || (a.len() >= 3 && n.contains(&a)) || (n.len() >= 4 && a.contains(&n)))
 }
 
+/// Kinds of shop people ask about by what they buy there, with the shops of each kind (whole words of the shop's
+/// name). A kind only answers when no category or shop has the name: a "Coffee" category wins.
+const KINDS: &[(&[&str], &str, &[&str])] = &[
+    (&["coffee", "cafe", "cafes", "coffee shop", "coffee shops"], "coffee",
+        &["tim hortons", "starbucks", "second cup", "balzac s", "bridgehead", "coffee culture", "mccafe", "blenz", "timothy s", "dunkin", "costa", "pret", "coffee", "cafe", "café", "espresso"]),
+    (&["gas", "fuel", "petrol", "gas station", "gas stations"], "gas",
+        &["shell", "esso", "petro canada", "ultramar", "pioneer", "husky", "irving", "chevron", "mobil", "circle k", "gas bar", "fuel", "costco gas", "canadian tire gas"]),
+    (&["takeout", "take out", "food delivery", "delivery", "eating in"], "takeout",
+        &["uber eats", "doordash", "skipthedishes", "skip the dishes", "foodpanda", "grubhub", "fantuan"]),
+];
+
+fn words_of(s: &str) -> String {
+    let t: String = s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The kind of shop asked about, and a test for a shop's name.
+fn kind_of(about: &str) -> Option<(&'static str, impl Fn(&str) -> bool)> {
+    let a = words_of(about);
+    let (_, kind, shops) = KINDS.iter().find(|(said, _, _)| said.iter().any(|s| words_of(s) == a))?;
+    Some((*kind, move |name: &str| {
+        let n = words_of(name);
+        shops.iter().any(|s| n.contains(&words_of(s)))
+    }))
+}
+
 /// The stretch asked about as inclusive dates, or the default.
 fn period(q: &Question, today: NaiveDate, default_from: NaiveDate, default_label: &str) -> (NaiveDate, NaiveDate, String) {
     match (q.from, q.to) {
@@ -201,8 +227,12 @@ fn spend(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Opt
         let r = st.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
         r.into_iter().filter(|n| fits(n, about)).collect()
     };
-    if !names.is_empty() {
-        let sum = |f, t| -> Result<i64> { Ok(lt_money::spending_by_category(v, f, t, cur)?.iter().filter(|c| names.contains(&c.name)).map(|c| c.spent.minor).sum()) };
+    let shops = |f, t| -> Result<Vec<lt_money::spending::Merchant>> { Ok(lt_money::spending::merchants(v, f, t, cur, 500)?.into_iter().filter(|m| fits(&m.name, about)).collect()) };
+    let sum = |f, t| -> Result<i64> { Ok(lt_money::spending_by_category(v, f, t, cur)?.iter().filter(|c| names.contains(&c.name)).map(|c| c.spent.minor).sum()) };
+    // A category with nothing in it gives way to a shop of the same name ("rent": nothing sorted into Rent /
+    // mortgage, but four payments to the landlord).
+    let empty_category = !names.is_empty() && sum(from, to)? == 0 && !shops(from, to)?.is_empty();
+    if !names.is_empty() && !empty_category {
         let (now, then) = (sum(from, to)?, sum(pf, pt)?);
         let mut why: Vec<String> = lt_money::spending::merchants(v, from, to, cur, 500)?
             .into_iter()
@@ -215,7 +245,6 @@ fn spend(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Opt
     }
 
     // ...then a shop.
-    let shops = |f, t| -> Result<Vec<lt_money::spending::Merchant>> { Ok(lt_money::spending::merchants(v, f, t, cur, 500)?.into_iter().filter(|m| fits(&m.name, about)).collect()) };
     let now = shops(from, to)?;
     if !now.is_empty() {
         let total: i64 = now.iter().map(|m| m.total.minor).sum();
@@ -223,7 +252,18 @@ fn spend(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Opt
         let then: i64 = shops(pf, pt)?.iter().map(|m| m.total.minor).sum();
         let mut why = vec![plural(count, "payment", "payments")];
         why.extend(change(total, then, cur));
-        return Ok(said(format!("{} at {} {label}.", fmt(Money::from_minor(total, cur)), now[0].name), why, None));
+        let check = empty_category.then(|| format!("None of it is sorted into {}.", names.join(" or ")));
+        return Ok(said(format!("{} at {} {label}.", fmt(Money::from_minor(total, cur)), now[0].name), why, check));
+    }
+    // ...then a kind of shop ("coffee", "gas", "takeout"): the shops LifeThrift knows of that kind.
+    if let Some((kind, of_kind)) = kind_of(about) {
+        let at = |f, t| -> Result<Vec<lt_money::spending::Merchant>> { Ok(lt_money::spending::merchants(v, f, t, cur, 500)?.into_iter().filter(|m| of_kind(&m.name)).collect()) };
+        let now = at(from, to)?;
+        let total: i64 = now.iter().map(|m| m.total.minor).sum();
+        let then: i64 = at(pf, pt)?.iter().map(|m| m.total.minor).sum();
+        let mut why: Vec<String> = now.iter().take(2).map(|m| format!("{}: {} ({})", m.name, fmt(m.total), plural(m.count, "time", "times"))).collect();
+        why.extend(change(total, then, cur));
+        return Ok(said(format!("{} on {kind} {label}.", fmt(Money::from_minor(total, cur))), why, None));
     }
     let year_ago = today - Duration::days(365);
     if !shops(year_ago, today)?.is_empty() {
@@ -232,11 +272,30 @@ fn spend(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Opt
     Ok(said(format!("No category or shop called \"{about}\"."), vec![], Some("Ask by a category name, like the ones on Spending.".into())))
 }
 
-fn afford(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Option<Said>> {
-    let Some(want) = q.amount_minor.filter(|m| *m > 0) else { return Ok(None) };
-    if let Some(c) = q.amount_currency.as_deref().filter(|c| *c != "$" && *c != cur.code()) {
-        return Ok(said(format!("I can only check {} amounts, not {c}.", cur.code()), vec![], None));
+/// Anything recorded at all: with no transactions every sum is $0, which is no answer.
+fn has_records(v: &Vault) -> Result<bool> {
+    Ok(v.conn().query_row("SELECT EXISTS (SELECT 1 FROM txn WHERE status!='void')", [], |r| r.get::<_, bool>(0))?)
+}
+
+fn afford(v: &Vault, today: NaiveDate, cur: Currency, rates: &[FxRate], q: &Question) -> Result<Option<Said>> {
+    let Some(asked) = q.amount_minor.filter(|m| *m > 0) else { return Ok(None) };
+    if !has_records(v)? {
+        return Ok(said("No account balances yet.".into(), vec![], Some("Add a statement in Add files first.".into())));
     }
+    // Another currency ("₹5000"): converted at the newest stored rate, and the rate is said.
+    let mut rate_line = None;
+    let want = match q.amount_currency.as_deref().filter(|c| *c != "$" && *c != cur.code()) {
+        None => asked,
+        Some(code) => {
+            let Ok(from) = Currency::new(code) else { return Ok(said(format!("I can't read the currency {code}."), vec![], None)) };
+            let Some(rate) = find_rate(rates, from, cur, today) else {
+                return Ok(said(format!("No {code} to {} rate saved yet.", cur.code()), vec![], Some("Add one in My numbers, then ask again.".into())));
+            };
+            let m = Money::from_minor(asked, from).convert(&rate, Rounding::HalfUp)?;
+            rate_line = Some(format!("{} is {} at the {} rate", fmt(Money::from_minor(asked, from)), fmt(m), rate.as_of.format("%b %-d")));
+            m.minor
+        }
+    };
     let a = lt_money::goals::available(v, today, cur)?;
     let end = lt_money::month_end(month_start(today));
     let left = a.free.minor - want;
@@ -245,17 +304,28 @@ fn afford(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Op
     } else {
         format!("Not from free money: {} short.", fmt(Money::from_minor(-left, cur)))
     };
-    let why = vec![
+    let mut why = vec![
         format!("{} in your accounts", fmt(a.have)),
         format!("{} still to spend in budgets", fmt(a.budgets_left)),
-        format!("{} in bills due by {}", fmt(a.bills_due), day(end)),
+        format!("{} in bills and repeat charges by {}", fmt(a.bills_due), day(end)),
     ];
+    if let Some(r) = rate_line {
+        why.insert(0, r);
+    }
     let check = (a.set_aside.minor > 0).then(|| format!("{} set aside for goals isn't counted.", fmt(a.set_aside)));
     Ok(said(answer, why, check))
 }
 
 fn due(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Option<Said>> {
-    let end = q.to.map(|t| t - Duration::days(1)).filter(|e| *e > today).unwrap_or(today + Duration::days(30));
+    // "this month / week / year" ends at tomorrow in what MindBot sends (right for spending, MindBot MB-L04); for
+    // what is due, the rest of that stretch counts.
+    let ahead = match q.when.as_deref().map(str::to_lowercase).as_deref() {
+        Some("this month") => Some(lt_money::month_end(month_start(today))),
+        Some("this week") => Some(today + Duration::days(6 - today.weekday().num_days_from_monday() as i64)),
+        Some("this year") => NaiveDate::from_ymd_opt(today.year(), 12, 31),
+        _ => None,
+    };
+    let end = ahead.or_else(|| q.to.map(|t| t - Duration::days(1)).filter(|e| *e > today)).unwrap_or(today + Duration::days(30));
     // Bills you track (Household), late ones included.
     let bills: Vec<(String, NaiveDate, Option<i64>, Option<String>)> = v
         .conn()
@@ -308,7 +378,39 @@ fn refund(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Op
     let rows: Vec<(String, String, i64)> = st
         .query_map(params![from.to_string(), to.to_string(), cur.code()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    // Money back that was never linked to its purchase: money in from a shop you paid in the 180 days before it.
+    // Transfers, pay and e-transfers from people are not refunds.
+    let unlinked: Vec<(String, String, i64)> = {
+        let mut st = v.conn().prepare(
+            "SELECT COALESCE(t.counterparty,''), t.posted_on, t.amount_minor FROM txn t
+             WHERE t.status!='void' AND t.refund_of IS NULL AND t.transfer_group IS NULL AND t.amount_minor>0 AND t.currency=?3
+               AND t.posted_on BETWEEN ?1 AND ?2 AND t.counterparty IS NOT NULL
+               AND (t.category_id IS NULL OR t.category_id NOT IN (SELECT id FROM category WHERE kind IN ('transfer','income')))
+             ORDER BY t.posted_on DESC",
+        )?;
+        let r = st.query_map(params![from.to_string(), to.to_string(), cur.code()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        r
+    };
+    let paid_before = |who: &str, on: &str| -> Result<bool> {
+        let name = lt_money::merchants::clean_name(who);
+        if name.is_empty() || words_of(who).contains(" transfer ") || words_of(who).contains(" payroll ") || words_of(who).contains(" payment ") {
+            return Ok(false);
+        }
+        let on = NaiveDate::parse_from_str(on, "%Y-%m-%d").unwrap_or(today);
+        let mut st = v.conn().prepare("SELECT DISTINCT counterparty FROM txn WHERE status!='void' AND amount_minor<0 AND counterparty IS NOT NULL AND posted_on BETWEEN ?1 AND ?2")?;
+        let payees = st.query_map(params![(on - Duration::days(180)).to_string(), on.to_string()], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(payees.iter().any(|p| lt_money::merchants::clean_name(p) == name))
+    };
+    // (who, on, amount, linked to its purchase)
+    let mut rows: Vec<(String, String, i64, bool)> = rows.into_iter().map(|(a, b, c)| (a, b, c, true)).collect();
+    for (who, on, m) in unlinked {
+        if paid_before(&who, &on)? {
+            rows.push((who, on, m, false));
+        }
+    }
+    rows.sort_by(|a, b| b.1.cmp(&a.1));
     let rows: Vec<_> = rows.into_iter().filter(|r| about.as_ref().map_or(true, |a| norm(&r.0).contains(a.as_str()))).collect();
+    let guessed = rows.iter().filter(|r| !r.3).count();
     let from_who = q.about.as_deref().map(|a| format!(" from {a}")).unwrap_or_default();
     if rows.is_empty() {
         return Ok(said(format!("No refunds{from_who} {label}."), vec![], None));
@@ -317,12 +419,13 @@ fn refund(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Op
     let why = rows
         .iter()
         .take(2)
-        .map(|(who, on, m)| {
+        .map(|(who, on, m, _)| {
             let on = NaiveDate::parse_from_str(on, "%Y-%m-%d").map(day).unwrap_or_else(|_| on.clone());
             format!("{}: {}, {on}", lt_money::merchants::clean_name(who), fmt(Money::from_minor(*m, cur)))
         })
         .collect();
-    Ok(said(format!("{} back in {}{from_who} {label}.", fmt(Money::from_minor(total, cur)), plural(rows.len(), "refund", "refunds")), why, None))
+    let check = (guessed > 0).then(|| format!("{guessed} {} linked to a purchase: money in from a shop you paid.", if guessed == 1 { "isn't" } else { "aren't" }));
+    Ok(said(format!("{} back in {}{from_who} {label}.", fmt(Money::from_minor(total, cur)), plural(rows.len(), "refund", "refunds")), why, check))
 }
 
 fn goal(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Option<Said>> {

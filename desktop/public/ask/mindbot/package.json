@@ -12,7 +12,11 @@
       "types": "./node.d.ts",
       "default": "./node.js"
     },
-    "./sdk": "./sdk.js"
+    "./sdk": "./sdk.js",
+    "./folder": {
+      "types": "./folder.d.ts",
+      "default": "./folder.js"
+    }
   },
   "sideEffects": false
 }

@@ -211,6 +211,10 @@ export interface Msg {
     };
 }
 export interface Sources {
+    /** The research engine, asked in the pipeline's "learned" stage (index.ts sets it when the app runs one). */
+    research?: {
+        ask(text: string): Promise<Reply | null>;
+    };
     /** The indexed files (Your files ▸ Folders). */
     docs(): Promise<Doc[]>;
     /** The folder index on disk (folder-index.ts FolderIndex), beside or instead of docs(): a question loads only the

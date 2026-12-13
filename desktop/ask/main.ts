@@ -3,7 +3,7 @@
    only joins them to LifeThrift (host.ts). Built into public/ask/app.js by ask/build.mjs. Never edit app.js. */
 // @ts-nocheck: built by esbuild against the pinned package, not by the app's tsc
 import * as mindbot from './mindbot/index.js';
-import { makeHost, vaultStore, HELLO, HELP, type Bridge } from './host';
+import { makeHost, vaultStore, HELLO, HELP, CLEARS, MAP_EMPTY, type Bridge } from './host';
 import { chatView } from 'mindbot-site/chat-view';
 import { mindShell, chatHooks, type Shell } from 'mindbot-site/mind-view';
 import { askedTwice } from 'mindbot-site/ask-twice';
@@ -26,15 +26,16 @@ if (!lt) {
   const q = $<HTMLTextAreaElement>('q');
   const hooks = chatHooks(() => shell, q);
   const greet = document.createElement('div'); greet.className = 'empty';
-  greet.innerHTML = '<p><b></b></p><p></p>';
+  greet.innerHTML = '<p><b></b></p><p></p><p class="muted"></p>';
   greet.querySelector('b')!.textContent = HELLO;
   greet.querySelectorAll('p')[1].textContent = HELP;
+  greet.querySelectorAll('p')[2].textContent = CLEARS;
   const view = chatView({
     chat: $('chat'), form: $<HTMLFormElement>('ask'), q, bot: Promise.resolve(bot), docs: async () => [],
     storageKey: 'lifethrift.ask.chat', empty: greet.outerHTML, onBusy: hooks.onBusy,
-    afterTurn: t => hooks.afterTurn(t), chipsFor: t => hooks.chipsFor(t),
+    afterTurn: t => { hooks.afterTurn(t); void vs.flush(); }, chipsFor: t => hooks.chipsFor(t),
   });
-  shell = mindShell({ bot: Promise.resolve(bot), q, bar: $('bar'), chat: $('chat') });
+  shell = mindShell({ bot: Promise.resolve(bot), q, bar: $('bar'), chat: $('chat'), words: { mapEmpty: MAP_EMPTY } });
   view.draw();
 
   $('copy').addEventListener('click', async () => {

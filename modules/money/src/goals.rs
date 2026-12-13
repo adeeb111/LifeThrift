@@ -61,7 +61,7 @@ pub fn all(v: &Vault, today: NaiveDate) -> Result<Vec<GoalStatus>> {
 
 /// "Budget only the money you have" (IDEA-001): what's in your everyday accounts
 /// (card balances owed count against it, goal accounts are set aside), less what
-/// this month's budgets still expect and bills due before month end.
+/// this month's budgets still expect and bills due before month end (tracked bills and repeating charges).
 #[derive(Debug, Clone, Serialize)]
 pub struct Available {
     pub have: Money,
@@ -106,6 +106,29 @@ pub fn available(v: &Vault, today: NaiveDate, c: Currency) -> Result<Available> 
             |r| r.get(0),
         )
         .unwrap_or(0);
+    // Repeating charges found in your history (rent, phone, subscriptions) still to come this month, as Overview's
+    // "Bills left" counts them (insights::pace), so the two never disagree. One that matches a tracked bill (same
+    // amount within 5 days) is that bill, already counted above.
+    let tracked: Vec<(NaiveDate, i64)> = {
+        let mut st = v.conn().prepare("SELECT due_on, amount_minor FROM obligation WHERE done=0 AND currency=?1 AND amount_minor IS NOT NULL AND due_on<=?2")?;
+        let r = st
+            .query_map(rusqlite::params![c.code(), end.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .filter_map(|x| x.ok())
+            .map(|(d, a)| (NaiveDate::parse_from_str(&d, "%Y-%m-%d").unwrap_or(today), a))
+            .collect();
+        r
+    };
+    let mut repeats = 0i64;
+    for r in crate::calc::recurring_charges(v, 400, today)?.into_iter().filter(|r| r.typical.currency == c) {
+        let mut d = r.next_expected;
+        while d <= end {
+            if !tracked.iter().any(|(td, ta)| *ta == r.typical.minor && (*td - d.max(today)).num_days().abs() <= 5) {
+                repeats += r.typical.minor;
+            }
+            d += chrono::Duration::days(r.cadence_days.max(1));
+        }
+    }
+    let bills_due = bills_due + repeats;
     Ok(Available {
         have: Money::from_minor(have, c),
         set_aside: Money::from_minor(aside, c),

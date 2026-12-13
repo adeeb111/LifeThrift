@@ -6,6 +6,10 @@ export interface Talk {
 export declare function techy(text: string): boolean;
 /** A sentence that teaches (a condition, a cause, a rule for every one, an order to remember): a lesson to keep. */
 export declare function teaches(text: string): boolean;
+/** A question, with or without its "?": it starts with a question word, a verb that asks ("is", "do", "can"...), or
+ *  "any" / "anything" ("any errors on port 2"). Never kept as a lesson or a fact. One reading for every place that
+ *  keeps (chat.ts, lessons.ts learn): two copies had drifted apart (Topogram pilot MB-T07). */
+export declare function asks(text: string): boolean;
 /** A problem said as a statement ("teams calls keep freezing", "my disk is full", "no internet but wifi says
  *  connected"): a request for help, never something to keep as a fact or a lesson. Read by how trouble is said, not by
  *  what has it; a sentence that teaches (a condition, a cause, a rule about every one) is not a problem report. */

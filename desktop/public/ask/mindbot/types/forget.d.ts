@@ -77,7 +77,3 @@ export declare function forgetEverything(o: {
         forget(): void;
     };
 }): Promise<string[]>;
-/** "Forget everything I told you about Sam": every fact you stated with Sam as who or what it is about, from the
- *  paged store and the old part together (said.ts forgetSaid), and the notes those facts were kept from. How many
- *  facts went. Never throws. */
-export declare function forgetAbout(what: string): Promise<number>;

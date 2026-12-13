@@ -34,3 +34,7 @@ export declare function forgetTold(o: {
  *  standing rules, and what this conversation was on. Nothing is copied anywhere first. Returns how many facts and
  *  lessons went (notes and the rest are cleared whole). */
 export declare function purgeTold(): Promise<number>;
+/** "Forget everything I told you about Sam": every fact you stated with Sam as who or what it is about, from the
+ *  paged store and the old part together (said.ts forgetSaid), and the notes those facts were kept from. How many
+ *  facts went. Never throws. */
+export declare function forgetAbout(what: string): Promise<number>;

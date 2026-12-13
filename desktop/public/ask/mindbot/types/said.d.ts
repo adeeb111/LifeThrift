@@ -14,8 +14,6 @@ export declare function tellOf(text: string): {
     fix: boolean;
     neg?: boolean;
 } | null;
-/** "my password is ...", "my PIN is ...": never kept, and said plainly. Where it is kept ("my password is in the
- *  drawer") is not the secret. */
 export declare const secretSaid: (text: string) => boolean;
 export declare const SECRET = "I don't keep passwords, PINs or card numbers, even when you tell me. A password manager is the safe place for them.";
 /** Keeps a fact you stated; a newer one for the same subject and relation replaces the older (one value each, except
@@ -44,8 +42,7 @@ export declare function askOf(text: string): {
 /** A question about someone of yours by what they are to you ("how old is my sister?"), with their name in its place
  *  ("how old is Anna?"), when you told me who they are; else null. "Who is my sister" itself is askOf's. */
 export declare function namedOf(text: string): string | null;
-/** Everything you told me about you and your people, forgotten (the facts, from the paged store and the old key).
- *  How many went. */
+/** Everything you told me about you and your people, forgotten. How many went. */
 export declare function forgetAllSaid(): number;
 /** Someone you told me about: a fact with them in it, or one of your people by that name. */
 export declare const knownPerson: (name: string) => boolean;

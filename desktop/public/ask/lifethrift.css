@@ -7,5 +7,6 @@
   --ink: #e8e6df; --text: #e8e6df; --muted: #9a9f97; --line: #2f3531; --bg: #151816; --card: #1d211f;
   --accent: #7fb79f; --soft: #242926; --warn: #d2b46a; color-scheme: dark;
 }
-body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
+/* the same text as the rest of LifeThrift (MindBot's is 500 at 15.5px, which reads as bold in Segoe UI Variable) */
+body { font: 400 14.5px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
 .fine.warn { color: var(--warn); }

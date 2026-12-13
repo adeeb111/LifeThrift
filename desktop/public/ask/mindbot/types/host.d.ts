@@ -71,8 +71,10 @@ export interface Offer {
 export interface MeasureContext {
     /** the question before this one, for "and now?" or "still slow" */
     prev?: string;
-    /** why `measure` was asked: MindBot read a problem in the words ('words'), or the app's `understand` said so ('app') */
-    by: 'words' | 'app';
+    /** why `measure` was asked: MindBot read a problem in the words ('words'), the app's `understand` said so ('app'), or
+     *  nothing else took the statement and the app may know it as one of its problems in its own words ('last': MindBot
+     *  read no problem in it; Topogram pilot MB-T11) */
+    by: 'words' | 'app' | 'last';
 }
 export interface AskBook {
     name: string;
@@ -161,6 +163,10 @@ export interface Host {
      *  `words.otherLanguage` (or "I only understand English.") and nothing else is done with it. Without it, every
      *  message is read as it is. */
     languages?: string[];
+    /** Kinds of detail that are what the app is about, so they are not private in it and answers show them as the files
+     *  have them: a network app's 'IP address', 'MAC address', 'host name'. Keys and passwords are never shown, listed
+     *  here or not. Without it, every kind is private unless the question asks for it (private.ts). */
+    notPrivate?: ('IP address' | 'MAC address' | 'host name' | 'serial number' | 'email address' | 'phone number')[];
     /** The app's own words for MindBot's few fixed lines. Each is optional: without it, MindBot's own line, which names
      *  no app and no kind of file. {addr} in a line is what the person asked to be called. */
     words?: {
