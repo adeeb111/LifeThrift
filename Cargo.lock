@@ -2289,6 +2289,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -2344,6 +2345,7 @@ name = "lt-acceptance"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "lt-ask",
  "lt-capture",
  "lt-core",
  "lt-crypto",

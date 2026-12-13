@@ -43,7 +43,9 @@ impl Vault {
     pub fn open(path: &Path, key: &[u8; 32], device_id: &str, features: Vec<Arc<dyn Feature>>) -> Result<Self> {
         let conn = Connection::open(path)?;
         let hex_key = Zeroizing::new(hex::encode(key));
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex_key.as_str()))?;
+        // The SQL holds the key too: wipe it as well, not only the hex.
+        let sql = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex_key.as_str()));
+        conn.execute_batch(&sql)?;
         if conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err() {
             return Err(CoreError::Locked);
         }
@@ -375,10 +377,11 @@ impl Vault {
         let hex_key = Zeroizing::new(hex::encode(key));
         let dest_s = dest.to_string_lossy().replace('\'', "''");
         self.set_writable(true)?;
-        let r = self.conn.execute_batch(&format!(
+        let sql = Zeroizing::new(format!(
             "ATTACH DATABASE '{dest_s}' AS backup KEY \"x'{}'\"; SELECT sqlcipher_export('backup'); DETACH DATABASE backup;",
             hex_key.as_str()
         ));
+        let r = self.conn.execute_batch(&sql);
         self.set_writable(false)?;
         r?;
         Ok(())

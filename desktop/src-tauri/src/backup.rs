@@ -56,8 +56,13 @@ pub fn read(src: &Path, secret: &str) -> Result<Restored, String> {
     let mut header = vec![0u8; len];
     f.read_exact(&mut header).map_err(|e| e.to_string())?;
     let h: Header = serde_json::from_slice(&header).map_err(|_| "backup header damaged".to_string())?;
+    // A picked file that isn't a backup can be any size: read no more than a vault can be.
+    const MAX_DB: u64 = 4 * 1024 * 1024 * 1024;
     let mut db = vec![];
-    f.read_to_end(&mut db).map_err(|e| e.to_string())?;
+    (&mut f).take(MAX_DB + 1).read_to_end(&mut db).map_err(|e| e.to_string())?;
+    if db.len() as u64 > MAX_DB {
+        return Err("this file is too large to be a LifeThrift backup".into());
+    }
     let rec = lt_crypto::normalize_recovery(secret);
     let vk = lt_crypto::unwrap(&h.keys.recovery, rec.as_bytes())
         .or_else(|_| lt_crypto::unwrap(&h.keys.passphrase, secret.as_bytes()))

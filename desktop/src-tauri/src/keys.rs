@@ -69,13 +69,15 @@ pub mod remember {
     }
 
     pub fn store(vault_id: &str, vk: &VaultKey) -> Result<(), String> {
-        entry(vault_id)?.set_password(&hex_encode(&vk.0)).map_err(|e| e.to_string())
+        // Every copy of the key in text is wiped once used.
+        let hex = zeroize::Zeroizing::new(hex_encode(&vk.0));
+        entry(vault_id)?.set_password(&hex).map_err(|e| e.to_string())
     }
 
     pub fn load(vault_id: &str) -> Option<VaultKey> {
-        let s = entry(vault_id).ok()?.get_password().ok()?;
-        let b = hex_decode(&s)?;
-        Some(VaultKey(b.try_into().ok()?))
+        let s = zeroize::Zeroizing::new(entry(vault_id).ok()?.get_password().ok()?);
+        let b = zeroize::Zeroizing::new(hex_decode(&s)?);
+        Some(VaultKey(b.as_slice().try_into().ok()?))
     }
 
     pub fn forget(vault_id: &str) {
