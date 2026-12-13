@@ -58,6 +58,24 @@ pub fn open_device(vk: &VaultKey, sealed_b64: &str) -> Result<DeviceIdentity, St
     DeviceIdentity::from_bytes(&bytes).map_err(|e| e.to_string())
 }
 
+/// The head of the vault's history, also kept in the OS credential store (see session::check_os_copy): hashes and
+/// a count only, signed with the vault key; nothing about what is in the vault.
+pub mod history {
+    const SERVICE: &str = "LifeThrift history";
+
+    pub fn store(vault_id: &str, body: &str) {
+        if let Ok(e) = keyring::Entry::new(SERVICE, vault_id) {
+            if e.get_password().ok().as_deref() != Some(body) {
+                let _ = e.set_password(body);
+            }
+        }
+    }
+
+    pub fn load(vault_id: &str) -> Option<String> {
+        keyring::Entry::new(SERVICE, vault_id).ok()?.get_password().ok()
+    }
+}
+
 /// Optional "Remember on this PC": the vault key in the OS credential store
 /// (Windows Credential Manager / macOS Keychain). Off by default.
 pub mod remember {

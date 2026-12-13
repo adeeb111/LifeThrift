@@ -160,7 +160,7 @@ pub fn unlock(dir: &Path, how: Unlock) -> Result<Session, String> {
     let device = keys::open_device(&vk, &k.device_sealed_b64)?;
     let mut vault = open(dir, &vk, &k)?;
     apply_online(&vault);
-    let audit_warning = check_anchor(dir, &vault, &vk);
+    let audit_warning = check_anchor(dir, &vault, &vk).or_else(|| check_os_copy(&vault, &vk, keys::history::load(&k.vault_id).as_deref()));
     add_tax_categories(&mut vault).map_err(|e| e.to_string())?;
     let s = Session { vault, vk, keys: k, device, data_dir: dir.to_path_buf(), audit_warning };
     save_anchor(&s);
@@ -222,6 +222,33 @@ pub fn check_anchor(dir: &Path, vault: &Vault, vk: &VaultKey) -> Option<String> 
     }
 }
 
+/// The same head is also kept in Windows' own credential store, outside the vault folder. Copying back an older
+/// vault folder (File History, OneDrive versions, a copied backup of the folder) brings back an older vault *and*
+/// its older audit-head.json, which agree; this copy doesn't go back with them, so the roll-back shows.
+/// No copy there (first unlock after this update, another Windows account): nothing to compare.
+pub fn check_os_copy(vault: &Vault, vk: &VaultKey, saved: Option<&str>) -> Option<String> {
+    let saved: serde_json::Value = serde_json::from_str(saved?).unwrap_or_default();
+    let (Some(count), Some(head), Some(mac)) = (saved["count"].as_i64(), saved["head"].as_str(), saved["mac"].as_str()) else {
+        return Some("the copy of your history kept by Windows is damaged".into());
+    };
+    if mac != anchor_mac(vk, count, head) {
+        return Some("the copy of your history kept by Windows was replaced".into());
+    }
+    // The last stored link is enough: check_anchor has just walked the whole chain.
+    let now = match vault.audit_tip() {
+        Ok((count, _)) => count,
+        Err(e) => return Some(format!("couldn't check the history: {e}")),
+    };
+    if now < count {
+        return Some(format!("this is an older copy of your vault ({now} of {count} history entries)"));
+    }
+    match vault.audit_head_at(count) {
+        Ok(Some(h)) if h == head => None,
+        Ok(_) => Some("this isn't the vault last opened here: its history doesn't match".into()),
+        Err(e) => Some(format!("couldn't check the history: {e}")),
+    }
+}
+
 /// Saves the current head, unless a warning is still open (saving would hide it).
 pub fn save_anchor(s: &Session) {
     if s.audit_warning.is_some() {
@@ -231,6 +258,9 @@ pub fn save_anchor(s: &Session) {
     let Ok((count, head)) = s.vault.audit_tip() else { return };
     let path = anchor_path(&s.data_dir);
     let body = json!({ "count": count, "head": head, "mac": anchor_mac(&s.vk, count, &head) }).to_string();
+    // Windows' copy first: after a roll-back the folder's own copy already matches (it came back with the vault),
+    // and "I've checked it" must still move Windows' copy to here.
+    keys::history::store(&s.keys.vault_id, &body);
     if std::fs::read_to_string(&path).ok().as_deref() == Some(body.as_str()) {
         return;
     }
@@ -479,5 +509,23 @@ mod anchor_tests {
         std::fs::write(anchor_path(&dir), "{}").unwrap();
         assert!(check_anchor(&dir, &v, &vk).unwrap().contains("damaged"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn windows_copy_catches_a_rolled_back_vault_folder() {
+        let vk = VaultKey::generate();
+        let mut v = Vault::open_in_memory("dev-a", vec![]).unwrap();
+        for i in 0..3 {
+            v.execute(CoreCmd::CreateCategory { id: format!("c{i}"), name: format!("Cat {i}"), parent_id: None, kind: "expense".into() }.into_command()).unwrap();
+        }
+        let c = v.check_audit().unwrap();
+        let copy = |count: i64, head: &str| json!({ "count": count, "head": head, "mac": anchor_mac(&vk, count, head) }).to_string();
+        assert_eq!(check_os_copy(&v, &vk, None), None, "no copy yet");
+        assert_eq!(check_os_copy(&v, &vk, Some(&copy(c.count, &c.head))), None, "the same vault");
+        // The vault folder went back to before 40 more changes: its own audit-head.json agrees, Windows' copy doesn't.
+        assert!(check_os_copy(&v, &vk, Some(&copy(c.count + 40, "later"))).unwrap().contains("older copy"));
+        assert!(check_os_copy(&v, &vk, Some(&copy(c.count, "0000"))).unwrap().contains("isn't the vault"));
+        assert!(check_os_copy(&v, &vk, Some(r#"{"count":1,"head":"x","mac":"00"}"#)).unwrap().contains("replaced"));
+        assert!(check_os_copy(&v, &vk, Some("{}")).unwrap().contains("damaged"));
     }
 }
