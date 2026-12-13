@@ -18,7 +18,7 @@ const KINDS: Record<string, string> = {
 
 export default async function radar(root: HTMLElement) {
   const redo = () => { root.replaceChildren(); radar(root); };
-  root.append(h("header", { class: "page" }, h("h1", {}, "Radar"), h("div", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => addRule(redo) }, icon("plus"), "Rule")));
+  root.append(h("header", { class: "page" }, h("h1", {}, "Alerts"), h("div", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => addRule(redo) }, icon("plus"), "Rule")));
   root.append(tabs([["alerts", "Alerts", "bell"], ["rules", "Rules", "settings"]], tab, (k) => { tab = k; redo(); }));
   const body = h("div", {}, busy());
   root.append(body);

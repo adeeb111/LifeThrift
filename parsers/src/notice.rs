@@ -42,6 +42,18 @@ fn money(s: &str, cur: Currency) -> Option<Money> {
     Money::parse(&s.replace([' ', '$'], ""), cur).ok()
 }
 
+/// A share price, which brokers print to 4 decimals ("$12.3456"): to the nearest cent.
+fn price(s: &str, cur: Currency) -> Option<Money> {
+    let s = s.replace([' ', '$', ','], "");
+    let (whole, frac) = s.split_once('.').unwrap_or((&s, ""));
+    if whole.is_empty() || !whole.chars().all(|c| c.is_ascii_digit()) || !frac.chars().all(|c| c.is_ascii_digit()) || frac.len() > 8 {
+        return None;
+    }
+    let frac = format!("{frac:0<8}");
+    let cents = whole.parse::<i64>().ok()?.checked_mul(100)? + frac[..2].parse::<i64>().ok()? + i64::from(frac[2..].parse::<u64>().ok()? >= 500_000);
+    Some(Money::from_minor(cents, cur))
+}
+
 /// "Nov 20, 2026", "November 20, 2026", "December 1, 2026"
 fn long_date(s: &str) -> Option<NaiveDate> {
     let s = s.replace(',', "");
@@ -116,7 +128,8 @@ pub fn classify(subject: &str, from: &str, sent: NaiveDate, body: &str, cur: Cur
         }
     }
 
-    // Broker fill: "Account: TFSA / Type: Limit Sell / Symbol / Shares / Average price / Total value"
+    // Broker fill: "Account: TFSA / Type: Limit Sell / Symbol / Shares / Average price / Total value" (a buy
+    // says "Total cost"). One we can't read is skipped: it is never a shop receipt.
     if lower.contains("order has been filled") {
         let side = field(body, "Type:").map(|t| if t.to_lowercase().contains("sell") { "sell" } else { "buy" });
         let date = field(body, "Time:").and_then(|t| long_date(&t.split_whitespace().take(3).collect::<Vec<_>>().join(" "))).unwrap_or(sent);
@@ -124,18 +137,23 @@ pub fn classify(subject: &str, from: &str, sent: NaiveDate, body: &str, cur: Cur
             side,
             field(body, "Symbol:"),
             field(body, "Shares:").map(|x| x.replace(',', "")),
-            field(body, "Average price:").and_then(|p| money(p, cur)),
-            field(body, "Total value:").and_then(|p| money(p, cur)),
+            field(body, "Average price:").and_then(|p| price(p, cur)),
+            field(body, "Total value:").or_else(|| field(body, "Total cost:")).and_then(|p| money(p, cur)),
         ) {
             let account = field(body, "Account:").unwrap_or("").to_string();
             return Notice::Trade { date, account, side: side.into(), symbol: symbol.into(), shares, average_price: px, total };
         }
+        return Notice::Skip { subject: subject.to_string() };
     }
 
     if lower.contains("earned a dividend") || lower.contains("dividend received") {
         if let (Some(symbol), Some(amount)) = (field(body, "Symbol:"), field(body, "Amount:").and_then(|p| money(p, cur))) {
             return Notice::Dividend { date: sent, account: field(body, "Account:").unwrap_or("").into(), symbol: symbol.into(), amount };
         }
+        if let Some((symbol, amount, account)) = dividend_table(body, cur) {
+            return Notice::Dividend { date: sent, account, symbol, amount };
+        }
+        return Notice::Skip { subject: subject.to_string() };
     }
 
     // "…'s 2025 tax return has been successfully submitted to the Canada Revenue Agency"
@@ -167,6 +185,22 @@ pub fn classify(subject: &str, from: &str, sent: NaiveDate, body: &str, cur: Cur
         }
     }
     Notice::Skip { subject: subject.to_string() }
+}
+
+/// A reinvested dividend's email is a table flattened to text, each label after its value:
+/// "XYZ Amount" / "$1.23 CAD Account" / "TFSA".
+fn dividend_table(body: &str, cur: Currency) -> Option<(String, Money, String)> {
+    static AMT: OnceLock<Regex> = OnceLock::new();
+    let lines: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let i = lines.iter().position(|l| {
+        l.strip_suffix(" Amount").is_some_and(|s| !s.is_empty() && s.len() <= 12 && s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '.'))
+    })?;
+    let symbol = lines[i].trim_end_matches(" Amount").to_string();
+    let next = lines.get(i + 1)?;
+    let c = re(&AMT, r"^\$\s?([\d,]+\.\d{2})").captures(next)?;
+    let amount = money(&c[1], cur)?;
+    let account = if next.ends_with("Account") { lines.get(i + 2).map(|a| a.to_string()).unwrap_or_default() } else { String::new() };
+    Some((symbol, amount, account))
 }
 
 /// `"Example AI" <receipts@example.com>` -> `Example AI`
@@ -338,6 +372,37 @@ mod tests {
 
         let n = classify("You earned a dividend", "", d(2026, 11, 6), "You earned a dividend\nAccount: FHSA\nAmount: $0.06\nSymbol: CASH", CAD());
         assert!(matches!(n, Notice::Dividend { ref account, amount, .. } if account == "FHSA" && amount.minor == 6));
+    }
+
+    #[test]
+    fn a_fractional_buy_says_total_cost() {
+        let body = "Your order has been filled\nAccount: RRSP\nType: Fractional Buy\nSymbol: XMPL\nShares: 0.250\nAverage price: $12.0000\nTotal cost: $3.00\nTime: October 5, 2026 10:30 EST";
+        let n = classify("Your order has been filled", "Broker <notify@example.com>", d(2026, 10, 5), body, CAD());
+        let Notice::Trade { side, shares, total, .. } = n else { panic!("{n:?}") };
+        assert_eq!((side.as_str(), shares.as_str(), total.minor), ("buy", "0.250", 3_00));
+        // A fill email we can't read is skipped, never taken for a shop receipt.
+        let n = classify("Your order has been filled", "Broker <notify@example.com>", d(2026, 10, 5), "Your order has been filled\nTotal cost: $3.00", CAD());
+        assert!(matches!(n, Notice::Skip { .. }), "{n:?}");
+    }
+
+    #[test]
+    fn a_reinvested_dividend_prints_labels_after_values() {
+        let body = "We'll automatically\nreinvest this dividend back into more\nshares.\n\nYou earned a dividend\n\nXMPL Amount\n$1.23 CAD Account\nTFSA\n\nPut idle cash to work with up to\n5.6%";
+        let n = classify("You earned a dividend", "Broker <notify@example.com>", d(2026, 9, 9), body, CAD());
+        let Notice::Dividend { date, account, symbol, amount } = n else { panic!("{n:?}") };
+        assert_eq!((date, account.as_str(), symbol.as_str(), amount.minor), (d(2026, 9, 9), "TFSA", "XMPL", 1_23));
+        let n = classify("You earned a dividend", "", d(2026, 9, 9), "You earned a dividend. Earn up to $5.60 more!", CAD());
+        assert!(matches!(n, Notice::Skip { .. }), "{n:?}");
+    }
+
+    #[test]
+    fn an_order_with_savings_keeps_the_price_and_the_discount() {
+        let body = "Order summary\n\nHi Sam,\n\nThank you for choosing Example Host. Here's a summary of your order.\n\nPayment source\n\n **** 0000\n\nSubtotal\n\n$20.00\n\nYour final savings\n\n-$2.50\n\n Total\n\n$20.00 $17.50\n";
+        let n = classify("Example Host order summary #0000", "Example Host <receipts@example.com>", d(2026, 8, 1), body, CAD());
+        let Notice::Receipt { draft, .. } = n else { panic!("{n:?}") };
+        assert_eq!(draft.total.map(|t| t.minor), Some(17_50));
+        let net: i64 = draft.lines.iter().map(|l| l.amount.minor - l.discount.minor).sum();
+        assert_eq!(net, 17_50, "{:?}", draft.lines);
     }
 
     #[test]

@@ -12,3 +12,6 @@ thiserror.workspace = true
 chrono.workspace = true
 chrono-tz = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+
+[lints]
+workspace = true

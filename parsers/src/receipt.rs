@@ -395,9 +395,20 @@ pub fn parse(lines: &[TextLine], currency: Currency, today: NaiveDate) -> Draft 
     // Fuel and card-terminal receipts often have no item lines: keep the purchase as one line.
     if items.is_empty() {
         if let Some(t) = total {
-            let amount = subtotal.unwrap_or_else(|| Money::from_minor(t.minor - tax.map(|x| x.minor).unwrap_or(0), currency));
+            // The line is what was paid before tax. A subtotal above that is the price before savings
+            // ("Subtotal $20.00 / savings -$2.00 / Total $18.00"): keep both, the gap as the discount.
+            let paid = t.minor - tax.map(|x| x.minor).unwrap_or(0);
+            // The receipt's own subtotal is then the price before savings, not the sum after discounts that
+            // the add-up check means by it: the discount carries the gap instead.
+            let (amount, discount) = match subtotal {
+                Some(s) if s.minor > paid => {
+                    subtotal = None;
+                    (s, Money::from_minor(s.minor - paid, currency))
+                }
+                _ => (Money::from_minor(paid, currency), Money::zero(currency)),
+            };
             let what = if lines.iter().any(|l| has(&l.text, &["litre", "pump", "fuel", "gas "])) { "fuel" } else { "purchase" };
-            items.push(ReceiptLine { raw_text: what.into(), product: Some(what.into()), quantity: "1".into(), unit: None, unit_price: None, amount, discount: Money::zero(currency), bbox: None });
+            items.push(ReceiptLine { raw_text: what.into(), product: Some(what.into()), quantity: "1".into(), unit: None, unit_price: None, amount, discount, bbox: None });
             problems.push("no item detail, saved as one line".into());
         }
     }

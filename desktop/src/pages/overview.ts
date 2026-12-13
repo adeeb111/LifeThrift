@@ -88,7 +88,7 @@ const section = (t: string) => h("h2", { class: "ov-sec" }, t);
 function month(p: any, buf: any): HTMLElement {
   if (!p.projected_income.minor && !p.spent_so_far.minor) {
     return box(empty("Nothing for this month yet. Add your latest statement to see how it is going"),
-      h("button", { class: "btn primary", onclick: () => go("capture") }, icon("upload"), "Add a statement"));
+      h("button", { class: "btn primary", onclick: () => go("capture") }, icon("scan"), "Add files"));
   }
   const [label, ic] = VERDICT[p.status];
   const net = p.projected_net;
@@ -121,7 +121,7 @@ function needs(b: any, found: any, health: any[] | null, cov: any[] | null): HTM
     t.push({ rank: 1, icon: "calendar", warn: true, text: d.title, detail: d.days_left < 0 ? "late" : d.days_left === 0 ? "today" : `in ${d.days_left}d`, run: () => go("money") });
   }
   if (found) for (const i of found.items.filter((x: any) => !x.fixed && x.kind !== "new_repeating").slice(0, 3)) {
-    const why = i.kind === "duplicate" ? "charged twice" : i.kind === "fee" ? "fees" : i.kind === "after_cancel" ? "after you cancelled" : "price went up";
+    const why = i.kind === "duplicate" ? (i.times > 2 ? `charged ${i.times} times` : "charged twice") : i.kind === "fee" ? "fees" : i.kind === "after_cancel" ? "after you cancelled" : "price went up";
     t.push({ rank: 2, icon: i.kind === "duplicate" ? "copy" : i.kind === "fee" ? "bank" : i.kind === "after_cancel" ? "x" : "arrowUp", text: i.title, detail: `${why} · ${money(i.amount)}`, run: () => (i.txn_ids[0] ? showSource(i.txn_ids[0]) : go("spending")) });
   }
   if (b.review_queue) t.push({ rank: 3, icon: "receipt", text: `${b.review_queue} to review`, run: () => go("capture") });
@@ -153,7 +153,7 @@ function longTerm(b: any, nw: any, ret: any, tax: any): HTMLElement {
 
   const diff = nw ? nw.end.minor - nw.start.minor : 0;
   const worth = line("scale", "Net worth", money(b.net_worth.net, { whole: true }),
-    nw ? h("span", { class: `tag ${diff >= 0 ? "ok" : "warn"}` }, `${diff >= 0 ? "+" : "−"}${money({ minor: Math.abs(diff), currency: nw.end.currency }, { whole: true })} this month`) : null, "money");
+    nw && (diff || b.net_worth.net.minor) ? h("span", { class: `tag ${diff >= 0 ? "ok" : "warn"}` }, `${diff >= 0 ? "+" : "−"}${money({ minor: Math.abs(diff), currency: nw.end.currency }, { whole: true })} this month`) : null, "money");
 
   let retire: HTMLElement;
   if (!ret || ret.needs) retire = line("sunset", "Retirement", h("span", { class: "muted" }, "Add your birth year"), null, "inputs");
@@ -165,6 +165,8 @@ function longTerm(b: any, nw: any, ret: any, tax: any): HTMLElement {
 
   let taxLine: HTMLElement;
   if (!tax) taxLine = line("tax", "Tax", h("span", { class: "muted" }, "Not set up"), null, "tax");
+  // No income entered: an estimate of $0 back would read as a real answer.
+  else if (!tax.year.estimate.total_income) taxLine = line("tax", `Tax ${tax.year.year}`, h("span", { class: "muted" }, "Add your T4"), null, "tax");
   else {
     const e = tax.year.estimate, good = e.refund >= 0;
     taxLine = line("tax", `Tax ${tax.year.year}`, h("span", { class: good ? "" : "warn" }, `${good ? "+" : "−"}${money({ minor: Math.abs(e.refund), currency: "CAD" }, { whole: true })}`),

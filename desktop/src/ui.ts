@@ -133,6 +133,8 @@ export function busy(): HTMLElement {
 
 let toastTimer = 0;
 export function toast(text: string, err = false, action?: { label: string; icon?: string; run: () => void }) {
+  // Errors come from Rust and from pages; start every one with a capital, so they read the same.
+  if (err) text = text.charAt(0).toUpperCase() + text.slice(1);
   document.querySelector(".toast")?.remove();
   const t = h("div", { class: `toast${err ? " err" : ""}`, role: "status" }, text,
     action ? h("button", { class: "btn", onclick: () => { t.remove(); action.run(); } }, action.icon ? icon(action.icon) : null, action.label) : null);

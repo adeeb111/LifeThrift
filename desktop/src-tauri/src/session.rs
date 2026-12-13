@@ -50,11 +50,21 @@ fn open(dir: &Path, vk: &VaultKey, k: &KeyFile) -> Result<Vault, String> {
     })
 }
 
+/// One create at a time. `api` is async, so a second click during the few seconds a create takes used to run a second
+/// create beside the first: it got past "no vault yet", failed to open the first one's database, and its undo deleted
+/// the first one's keys.json, leaving a vault nothing could open (test day, issue 7).
+static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// First run: make the vault, wrap its key twice, return the recovery secret (shown once).
 pub fn create(dir: &Path, passphrase: &str, device_name: &str) -> Result<(Session, String), String> {
     if passphrase.chars().count() < 10 {
-        return Err("use at least 10 characters".into());
+        return Err("Use at least 10 characters.".into());
     }
+    let _one = match CREATING.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::WouldBlock) => return Err("Already making the vault.".into()),
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+    };
     if keys::load(dir)?.is_some() || dir.join(keys::DB).exists() {
         return Err("a vault already exists on this PC".into());
     }
@@ -84,6 +94,14 @@ pub fn create(dir: &Path, passphrase: &str, device_name: &str) -> Result<(Sessio
     if let Err(e) = keys::save(dir, &k).and_then(|_| seed(&mut vault).map_err(|e| e.to_string())) {
         drop(vault);
         return Err(undo(e));
+    }
+    // Never report a vault made unless its keys are on disk and are this vault's.
+    match keys::load(dir) {
+        Ok(Some(saved)) if saved.vault_id == k.vault_id => {}
+        _ => {
+            drop(vault);
+            return Err(undo("The vault's key file couldn't be saved. Nothing was kept; try again.".into()));
+        }
     }
     let s = Session { vault, vk, keys: k, device, data_dir: dir.to_path_buf(), audit_warning: None };
     // A new vault starts a new saved copy (an old one left in this folder would raise a false alarm).
@@ -252,7 +270,7 @@ pub fn change_passphrase(s: &mut Session, current: &str, new: &str) -> Result<()
         return Err("that isn't your current passphrase or recovery secret".into());
     }
     if new.chars().count() < 10 {
-        return Err("use at least 10 characters".into());
+        return Err("Use at least 10 characters.".into());
     }
     s.keys.passphrase = lt_crypto::wrap(&s.vk, new.as_bytes(), "passphrase").map_err(|e| e.to_string())?;
     keys::save(&s.data_dir, &s.keys)

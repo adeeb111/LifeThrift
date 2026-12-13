@@ -12,9 +12,9 @@ export default async function plan(root: HTMLElement) {
   CUR = (await call("settings_get").catch(() => null))?.currency ?? "CAD";
   const items: any[] = await call("assumptions");
   const g = (k: string) => items.find((i) => i.key === k)?.value;
-  root.append(h("header", { class: "page" }, h("h1", {}, "Plan")),
+  root.append(h("header", { class: "page" }, h("h1", {}, "Retirement")),
     await retirement(items, () => { root.replaceChildren(); plan(root); }),
-    h("div", { class: "grid g2", style: "margin-top:14px" }, runway(), grow(), afford(), stress()),
+    h("div", { class: "grid g2", style: "margin-top:14px" }, ...whatIfs(await seed())),
     assumptionsCard(items, () => { root.replaceChildren(); plan(root); }),
     h("div", { class: "small muted", style: "margin-top:12px" }, `Uses your numbers: ${g("inflation")}% inflation, ${g("return_low")}% / ${g("return_mid")}% / ${g("return_high")}% returns after fees. Not financial advice.`));
 }
@@ -136,24 +136,42 @@ function num(el: HTMLInputElement) {
 
 function box(title: string, ic: string, inputs: [string, HTMLInputElement][], run: (out: HTMLElement) => Promise<void>) {
   const out = h("div", { style: "margin-top:10px" });
-  const go = () => run(out).catch((e) => out.replaceChildren(String(e)));
+  // An empty box asks for its number; it never works one out from a blank.
+  const go = () => inputs.some(([, i]) => !i.value.trim())
+    ? out.replaceChildren(h("div", { class: "small muted" }, icon("edit"), " Fill in the empty box."))
+    : run(out).catch((e) => out.replaceChildren(String(e)));
   inputs.forEach(([, i]) => i.addEventListener("change", go));
   go();
   return card(title, ic, h("div", { class: "grid g2" }, ...inputs.map(([l, i]) => field(l, i))), out);
 }
 
-const inp = (v: string) => h("input", { value: v, inputmode: "decimal" });
+const inp = (v: string, hint = "") => h("input", { value: v, inputmode: "decimal", placeholder: hint });
 
-function runway() {
-  const s = inp("15000"), e = inp("3400"), o = inp("0");
+/** What the what-ifs start from: your own records, in whole dollars, or empty when there is nothing recorded
+ *  (never a made-up figure). Change any of them to try something else. */
+type Seed = { cash: string; spend: string; saving: string; saved: string };
+async function seed(): Promise<Seed> {
+  const [accts, r] = await Promise.all([call<any[]>("accounts").catch(() => []), call("retirement").catch(() => null)]);
+  const whole = (minor: number | undefined) => (minor ? String(Math.round(minor / 100)) : "");
+  const cash = accts.filter((a) => ["chequing", "savings", "cash"].includes(a.kind) && a.balance?.currency === CUR).reduce((n, a) => n + a.balance.minor, 0);
+  const st = r?.start;
+  return { cash: whole(Math.max(0, cash)), spend: whole(st?.monthly_spend?.minor), saving: whole(Math.max(0, st?.monthly_saving?.minor ?? 0)), saved: whole(st?.saved?.minor) };
+}
+
+function whatIfs(s: Seed): HTMLElement[] {
+  return [runway(s), grow(s), afford(s), stress(s)];
+}
+
+function runway(sd: Seed) {
+  const s = inp(sd.cash), e = inp(sd.spend), o = inp("0");
   return box("If income stopped", "clock", [["Savings", s], ["Monthly spending", e], ["Other income", o]], async (out) => {
     const r = await call("simulate", { kind: "runway", savings: num(s), expenses: num(e), other_income: num(o) });
     out.replaceChildren(h("div", { class: "stat" }, `${r.months} months`));
   });
 }
 
-function grow() {
-  const s = inp("10000"), m = inp("500"), y = inp("20");
+function grow(sd: Seed) {
+  const s = inp(sd.saved || "0"), m = inp(sd.saving), y = inp("20");
   return box("Saving every month", "trending-up", [["Start", s], ["Each month", m], ["Years", y]], async (out) => {
     const r = await call("simulate", { kind: "grow", start: num(s), monthly: num(m), years: Number(y.value) || 1 });
     out.replaceChildren(h("div", { class: "row" }, h("span", { class: "small muted" }, "Low"), h("b", {}, $(r.low)), h("span", { class: "small muted" }, "Mid"), h("b", {}, $(r.mid)), h("span", { class: "small muted" }, "High"), h("b", {}, $(r.high))),
@@ -161,8 +179,8 @@ function grow() {
   });
 }
 
-function afford() {
-  const p = inp("8000"), c = inp("15000"), e = inp("3400"), su = inp("800");
+function afford(sd: Seed) {
+  const p = inp("", "What it costs"), c = inp(sd.cash), e = inp(sd.spend), su = inp(sd.saving);
   return box("Can I afford it?", "cart", [["Price", p], ["Cash now", c], ["Monthly spending", e], ["Monthly surplus", su]], async (out) => {
     const r = await call("simulate", { kind: "afford", price: num(p), cash: num(c), buffer_months: 3, expenses: num(e), surplus: num(su) });
     out.replaceChildren(r.months === 0 ? h("div", { class: "stat in" }, h("span", {}, icon("check")), " Yes, keeping 3 months' buffer")
@@ -170,8 +188,8 @@ function afford() {
   });
 }
 
-function stress() {
-  const v = inp("84500"), d = inp("30");
+function stress(sd: Seed) {
+  const v = inp(sd.saved), d = inp("30");
   return box("If the market drops", "alert", [["Portfolio", v], ["Drop %", d]], async (out) => {
     const r = await call("simulate", { kind: "stress", value: num(v), drop: (Number(d.value) || 0) / 100 });
     out.replaceChildren(h("div", { class: "stat out" }, $(r.after)), h("div", { class: "small muted" }, `About ${Math.round(r.months_to_recover / 12 * 10) / 10} years to recover at the mid return`));

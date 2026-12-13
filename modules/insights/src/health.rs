@@ -65,7 +65,9 @@ pub fn health(v: &Vault, today: NaiveDate, base: Currency, rates: &[FxRate], sta
         let set = count(v, "SELECT COUNT(DISTINCT plan) FROM tax_room", &[]);
         add("room", "piggy", "TFSA/RRSP/FHSA room not set".into(), (registered - set).max(0), "inputs");
     }
-    add("assumptions", "sliders", "Rates to re-check".into(), stale_assumptions, "inputs");
+    // Nothing recorded yet: the planning rates have nothing to skew, so they don't ask for you before your first statement.
+    let has_records = count(v, "SELECT COUNT(*) FROM txn WHERE status!='void'", &[]) > 0;
+    add("assumptions", "sliders", "Rates to re-check".into(), if has_records { stale_assumptions } else { 0 }, "inputs");
     Ok(out)
 }
 

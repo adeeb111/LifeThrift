@@ -66,7 +66,7 @@ function refund(d: any, redo: () => void): HTMLElement {
       t.value ? h("span", { class: "v" }, `+${$(t.value.minor)}`) : null))) : empty("Nothing to add right now"));
 
   const rrspRoom = d.rooms.find((r: any) => r.plan === "rrsp" && r.set_up && r.deadline_for === y.year);
-  return h("div", { class: "grid" }, head, h("div", { class: "grid g2" }, whatIf(y, rrspRoom ? Math.max(0, rrspRoom.available.minor) : null), tips), brackets, slipForm(y, redo));
+  return h("div", { class: "grid" }, head, h("div", { class: "grid g2" }, y.estimate.total_income ? whatIf(y, rrspRoom ? Math.max(0, rrspRoom.available.minor) : null) : null, tips), brackets, slipForm(y, redo));
 }
 
 /** Drag to see what an RRSP contribution does to the refund. */

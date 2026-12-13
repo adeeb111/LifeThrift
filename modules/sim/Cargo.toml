@@ -10,3 +10,6 @@ serde_json.workspace = true
 lt-core.workspace = true
 rusqlite.workspace = true
 chrono.workspace = true
+
+[lints]
+workspace = true

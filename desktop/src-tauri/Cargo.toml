@@ -4,6 +4,8 @@ description = "LifeThrift desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -36,3 +38,6 @@ zeroize.workspace = true
 base64 = "0.22"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 csv.workspace = true
+
+[lints]
+workspace = true

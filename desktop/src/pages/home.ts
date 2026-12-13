@@ -14,7 +14,7 @@ export default async function home(root: HTMLElement) {
   const $ = (m: any) => money(m, { whole: true });
   const yearSel = h("select", { "aria-label": "Year" }, ...(d.years.some(([y]: [number, number]) => y === year) ? d.years : [...d.years, [year, 0]]).sort((a: any, b: any) => b[0] - a[0]).map(([y]: [number, number]) => h("option", { value: String(y), selected: y === year }, String(y)))) as HTMLSelectElement;
   yearSel.addEventListener("change", () => { year = Number(yearSel.value); redo(); });
-  root.append(h("header", { class: "page" }, h("h1", {}, "Money sent home"), h("div", { class: "spacer" }), yearSel));
+  root.append(h("header", { class: "page" }, h("h1", {}, "Sent home"), h("div", { class: "spacer" }), yearSel));
   if (!d.count) {
     root.append(card("Nothing yet", "heart", empty("Transfers in the Sending money home category show up here. Remittance services like Taptap Send, Remitly and Wise are put there automatically.")));
     return;

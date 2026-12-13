@@ -28,6 +28,9 @@ pub struct FoundItem {
     /// For price rises: the extra cost over a year.
     pub yearly: Option<Money>,
     pub fixed: bool,
+    /// For a repeated charge: how many times it came (2 = charged twice).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<u32>,
     pub txn_ids: Vec<Id>,
 }
 
@@ -51,25 +54,39 @@ pub fn money_found(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> 
     // 1. The same charge more than once (flagged by the matcher).
     if v.enabled("capture")? {
         let mut st = v.conn().prepare(
-            "SELECT m.state, x.id, x.amount_minor, COALESCE(x.counterparty,x.memo,'') FROM match_suggestion m
+            "SELECT m.state, x.id, x.amount_minor, COALESCE(x.counterparty,x.memo,''), x.posted_on FROM match_suggestion m
              JOIN txn x ON x.id=m.right_id
              WHERE m.left_kind='txn' AND m.right_kind='txn' AND m.state IN ('open','accepted')
                AND x.currency=?3 AND x.posted_on BETWEEN ?1 AND ?2 AND x.amount_minor<0",
         )?;
-        let rows: Vec<(String, String, i64, String)> =
-            st.query_map(params![f, t, cur.code()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;
+        let rows: Vec<(String, String, i64, String, String)> =
+            st.query_map(params![f, t, cur.code()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<std::result::Result<_, _>>()?;
+        // One item per charge, however many times it came: the same shop, day and amount three times is one
+        // charge with two extra (was two "charged twice" rows).
         let mut seen = std::collections::HashSet::new();
-        for (state, id, minor, who) in rows {
+        let mut groups: Vec<((String, i64, String), String, Vec<Id>, bool)> = vec![];
+        for (state, id, minor, who, on) in rows {
             if !seen.insert(id.clone()) {
                 continue;
             }
+            let key = (on, minor, lt_money::merchants::clean_name(&who));
+            match groups.iter_mut().find(|g| g.0 == key) {
+                Some(g) => {
+                    g.2.push(id);
+                    g.3 &= state == "accepted";
+                }
+                None => groups.push((key, who, vec![id], state == "accepted")),
+            }
+        }
+        for ((_, minor, _), who, ids, fixed) in groups {
             items.push(FoundItem {
                 kind: FoundKind::Duplicate,
                 title: lt_money::spending::display_name(&al, &who),
-                amount: Money::from_minor(-minor, cur),
+                amount: Money::from_minor(-minor * ids.len() as i64, cur),
                 yearly: None,
-                fixed: state == "accepted",
-                txn_ids: vec![id],
+                fixed,
+                times: Some(ids.len() as u32 + 1),
+                txn_ids: ids,
             });
         }
     }
@@ -101,6 +118,7 @@ pub fn money_found(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> 
                 amount: Money::from_minor(r.change_minor, cur),
                 yearly: Some(Money::from_minor(r.change_minor * per_year.max(1), cur)),
                 fixed: false,
+                times: None,
                 txn_ids: vec![id.clone()],
             });
         }
@@ -111,6 +129,7 @@ pub fn money_found(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> 
                 amount: Money::from_minor(r.latest.minor.abs(), cur),
                 yearly: Some(Money::from_minor(r.latest.minor.abs() * per_year.max(1), cur)),
                 fixed: false,
+                times: None,
                 txn_ids: vec![id],
             });
         }
@@ -136,6 +155,7 @@ pub fn money_found(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> 
                     amount: Money::from_minor(-minor, cur),
                     yearly: None,
                     fixed: false,
+                    times: None,
                     txn_ids: vec![id],
                 });
             }
@@ -158,6 +178,7 @@ pub fn money_found(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency) -> 
             amount: Money::from_minor(-fees.iter().map(|x| x.1).sum::<i64>(), cur),
             yearly: None,
             fixed: false,
+            times: None,
             txn_ids: fees.iter().map(|x| x.0.clone()).collect(),
         });
     }

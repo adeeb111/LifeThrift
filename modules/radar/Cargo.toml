@@ -15,3 +15,6 @@ lt-money.workspace = true
 lt-invest.workspace = true
 lt-household.workspace = true
 lt-insights.workspace = true
+
+[lints]
+workspace = true

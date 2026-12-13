@@ -7,7 +7,7 @@ import { coverageCard } from "../review";
 let tab = "inbox";
 
 export default async function capture(root: HTMLElement) {
-  root.append(h("header", { class: "page" }, h("h1", {}, "Capture"), h("div", { class: "spacer" }),
+  root.append(h("header", { class: "page" }, h("h1", {}, "Add files"), h("div", { class: "spacer" }),
     h("button", { class: "btn", onclick: () => importBank(root) }, icon("bank"), "Bank file"),
     h("button", { class: "btn", onclick: () => importBroker(root) }, icon("trending-up"), "Broker file"),
     h("button", { class: "btn", title: "Amazon → Request your data → Your Orders", onclick: () => importAmazon() }, icon("cart"), "Amazon orders"),
