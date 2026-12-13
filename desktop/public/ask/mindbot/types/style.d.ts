@@ -10,6 +10,9 @@ interface Shape {
     swaps: [string, string][];
     banned: string[];
     weights: Record<string, number>;
+    /** how you reacted to lines in this conversation (a laugh, thanks, a groan): counted with weights, kept for the
+     *  session only, since a reaction is not something you told it to keep */
+    felt?: Record<string, number>;
     last?: {
         line: string;
         at: number;

@@ -16,6 +16,7 @@ export declare function forgetBetween(from: number, to: number): Promise<number>
  *  named, or a lesson. Stores whose keys did not change in the turn (`touched`) are not read, so a turn that kept
  *  nothing costs nothing here. */
 export declare function madeBetween(from: number, to: number, touched: {
+    said?: boolean;
     entities: boolean;
     lessons: boolean;
 }): Promise<boolean>;

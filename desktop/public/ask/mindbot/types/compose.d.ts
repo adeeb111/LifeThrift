@@ -42,7 +42,8 @@ export type Plan =
 };
 /** Network properties of a thing or of you ("Router A's IP address", "your gateway"), as they are said. */
 export declare const NET_LABEL: Record<string, string>;
-/** How you like answers: short when you said so (said.ts keeps "you · prefers · short answers"). */
+/** How you like answers: short when you said so (said.ts keeps "you · prefers · short answers"). Read from the one
+ *  store directly, so that every reply does not load said.ts and what it reads with. */
 export declare function styleNow(): Style;
 /** The plan said in words, in the style asked. */
 export declare function realize(p: Plan, style?: Style): string;

@@ -177,6 +177,9 @@ export interface Host {
         nothingTold?: string;
         /** a message in a language not in `languages`; default "I only understand English." (the languages named) */
         otherLanguage?: string;
+        /** the app's own name and product words ("PDFBrick", "brick", "guide"): never read as what a file is about, so a
+         *  file named after the app is not found by its name (find.ts). The app's `name` always counts. */
+        own?: string[];
     };
     /** The app's thread was held 3 s or more while MindBot was working (pace.ts): for a line in the app's hang.log. */
     onHang?(h: {
@@ -186,6 +189,14 @@ export interface Host {
     }): void;
     /** Stop reading a folder ("forget Downloads"): the app removes it from the folders it reads. */
     dropFolder?(folder: string): void | Promise<void>;
+    /** Heavy work run by the app in a process it can end, with the operating system's limits (docs/ARCHITECTURE.md F):
+     *  a study pass now, big indexing later. The app starts a process that calls MindBot's `runJob(job)` (index.ts) on
+     *  the same store and resolves with what it returns; ending the process gives every byte back. Without it, MindBot
+     *  runs the job in a worker it ends after the pass, watched by its governor. */
+    run?(job: HeavyJob, limits: {
+        heapMb: number;
+        ms: number;
+    }): Promise<unknown>;
     /** teachers to study with ("study Tambers"); none: it learns only from you */
     teachers?: Teacher[];
     /** what it says when asked what it is ("what's this", "what can you do") */
@@ -297,4 +308,12 @@ export interface AppFeature {
     words?: string[];
     /** one plain line on what it does */
     what?: string;
+}
+/** A heavy job MindBot hands to the app (Host.run) */
+export interface HeavyJob {
+    kind: 'study';
+    space: string;
+    slices: number;
+    deep: boolean;
+    now?: number;
 }

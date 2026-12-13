@@ -1,4 +1,5 @@
-import { respond as respondOnce, type Reply, type Sources } from './chat';
+import type { Reply, Sources } from './chat';
+export declare function respondOnce(text: string, src: Sources): Promise<Reply>;
 import { type Host } from './host';
 import { type KeptStore } from './space';
 import { type Mode, type ModeInfo, type MemoryInfo } from './modes';
@@ -30,6 +31,9 @@ export interface Status {
 }
 export interface MindBot {
     respond(text: string, src: Sources): Promise<Reply>;
+    /** whether the conversation itself may be kept between visits (Host.keepConversation): a chat screen keeps it, or
+     *  nothing of it on disk, by this one switch */
+    readonly keepsConversation: boolean;
     /** your thumbs up (true) or down (false) on a reply it gave, by the reply's text */
     feedback(reply: string, up: boolean): Promise<void>;
     /** Takes back what one reply kept (its `undo`: a name, a rule, a remembered line, a "when I ask, say"), putting back
@@ -172,7 +176,7 @@ export declare function createMindBot(o?: {
     /** Study on its own while the app is idle: after this MindBot's quiet spell and `afterMs` more (5 minutes unless
      *  set) with no turn, one study slice at a time, `gapMs` apart (5 s), within the learning ceiling, never during a
      *  turn and stepping back as soon as one comes; it stops when a slice has nothing to do, until the next turn. One
-     *  unref'd timer at most; no polling. On unless false. */
+     *  unref'd timer at most; no polling. Off unless true or set (learning on its own has to be asked for). */
     autoStudy?: boolean | {
         afterMs?: number;
         gapMs?: number;
@@ -200,3 +204,6 @@ export { DEFAULT_INDEX_POLICY, isPlaceholderName, type IndexJob, type IndexEntry
 export { type MemoryInfo } from './modes';
 export type { Mind, MindChange, MindFact, MindNode, MindLink } from './my-mind';
 export type { PageStore, FolderStats } from './folder-index.js';
+/** A heavy job run in the app's own process (Host.run): the app's child process calls this with the job it was handed
+ *  and the same store, and sends back what it returns. Study runs here in-process (no second worker inside). */
+export declare function runJob(job: import('./host').HeavyJob, store?: KeptStore): Promise<unknown>;

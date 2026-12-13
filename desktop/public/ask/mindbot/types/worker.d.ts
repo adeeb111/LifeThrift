@@ -23,6 +23,10 @@ export declare function studyInWorker(o: {
     store: () => Backing;
     idle: () => boolean;
     limits?: ResourceLimits;
+    budget?: {
+        softMb: number;
+        hardMb: number;
+    };
 }): Promise<SliceReport[]>;
 /** Inside the worker: studies the slices the main thread asked for, keeping everything in the main thread's store,
  *  and posts the reports back. The worker imports this module and calls it. */

@@ -48,6 +48,7 @@ const GROUPS: Group[] = ["Today", "Money", "Future", "Setup"];
 const app = document.getElementById("app")!;
 let current = "overview";
 let mainEl: HTMLElement;
+let askEl: HTMLElement;
 let enabled = new Set<string>();
 let hasData: Record<string, boolean> = {};
 let showAll = (() => { try { return localStorage.getItem("nav_all") === "1"; } catch { return false; } })();
@@ -66,6 +67,14 @@ export function go(key: string) {
   current = key;
   document.querySelectorAll("nav.side a").forEach((a) => a.classList.toggle("on", (a as HTMLElement).dataset.k === key));
   const page = PAGES.find((p) => p.key === key)!;
+  // Ask keeps its chat only in memory (nothing on disk), so its frame stays alive while other pages show, and goes
+  // at lock with the rest of the screen.
+  mainEl.hidden = key === "ask";
+  askEl.hidden = key !== "ask";
+  if (key === "ask") {
+    if (!askEl.firstChild) page.render(askEl).then(() => refreshNav()).catch((e) => askEl.append(h("div", { class: "note warn" }, icon("alert"), String(e))));
+    return;
+  }
   // Each visit gets its own box. If you switch pages before a slow one finishes,
   // its late results land in a box that's no longer on screen.
   const root = h("div", { class: "page-root" });
@@ -125,7 +134,8 @@ async function shell() {
       h("button", { class: "btn icon ghost", title: "Lock", "aria-label": "Lock", onclick: async () => { await flushNote?.(); await flushAsk(); await call("lock"); lockedByHand = true; showLock(); } }, icon("lock"))),
   );
   mainEl = h("main", {});
-  app.replaceChildren(nav, mainEl);
+  askEl = h("main", { class: "ask-main", hidden: true });
+  app.replaceChildren(nav, mainEl, askEl);
   await refreshNav();
   go(current);
 }
