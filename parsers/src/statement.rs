@@ -63,7 +63,11 @@ fn to_minor(s: &str) -> Option<i64> {
     let neg = t.starts_with('-');
     let t = t.trim_start_matches('-');
     let (w, f) = t.split_once('.')?;
-    let v = w.parse::<i64>().ok()? * 100 + f.get(..2)?.parse::<i64>().ok()?;
+    let v = w.parse::<i64>().ok()?.checked_mul(100)?.checked_add(f.get(..2)?.parse::<i64>().ok()?)?;
+    // Same ceiling as Money::parse: a trillion. Keeps every later sum and difference far from overflow.
+    if v > lt_core::money::MAX_UNITS * 100 {
+        return None;
+    }
     Some(if neg { -v } else { v })
 }
 
@@ -194,7 +198,7 @@ pub fn parse_pdf_statement(lines: &[TextLine], currency: Currency) -> StatementP
         (r.date, Money::from_minor(r.amount, currency), cp, memo, "pdf")
     }));
     let adds_up = match (opening, closing) {
-        (Some(o), Some(c)) => Some(o + rows.iter().map(|r| r.amount.minor).sum::<i64>() == c),
+        (Some(o), Some(c)) => Some(o as i128 + rows.iter().map(|r| r.amount.minor as i128).sum::<i128>() == c as i128),
         _ => None,
     };
     let _ = raws.iter().map(|r| r.balance).count();

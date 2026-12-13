@@ -96,6 +96,9 @@ impl Rounding {
     }
 }
 
+/// Largest single amount accepted from text or a decimal, in currency units (one trillion).
+pub const MAX_UNITS: i64 = 1_000_000_000_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Money {
     pub minor: i64,
@@ -156,7 +159,16 @@ impl Money {
 
     pub fn from_decimal(d: Decimal, currency: Currency, rounding: Rounding) -> Result<Self> {
         let exp = currency.exponent();
-        let scaled = d.round_dp_with_strategy(exp, rounding.strategy()) * Decimal::from(10i64.pow(exp));
+        // No single amount is anywhere near a trillion: anything past it is a misread or a hostile
+        // file. The ceiling also keeps `* 10^exp` from overflowing Decimal (a panic) and keeps
+        // every amount far from i64::MIN, so neg() and abs() can't overflow.
+        if d.abs() > Decimal::from(MAX_UNITS) {
+            return Err(CoreError::Invalid("amount out of range".into()));
+        }
+        let scaled = d
+            .round_dp_with_strategy(exp, rounding.strategy())
+            .checked_mul(Decimal::from(10i64.pow(exp)))
+            .ok_or_else(|| CoreError::Invalid("amount out of range".into()))?;
         let minor = scaled
             .to_i64()
             .ok_or_else(|| CoreError::Invalid("amount out of range".into()))?;
@@ -190,12 +202,14 @@ impl Money {
             .ok_or(CoreError::Overflow)
     }
 
+    /// Saturates at i64::MAX for i64::MIN (unreachable from parse/from_decimal, which cap amounts).
     pub fn neg(&self) -> Money {
-        Money::from_minor(-self.minor, self.currency)
+        Money::from_minor(self.minor.checked_neg().unwrap_or(i64::MAX), self.currency)
     }
 
+    /// Saturates at i64::MAX for i64::MIN (unreachable from parse/from_decimal, which cap amounts).
     pub fn abs(&self) -> Money {
-        Money::from_minor(self.minor.abs(), self.currency)
+        Money::from_minor(self.minor.checked_abs().unwrap_or(i64::MAX), self.currency)
     }
 
     pub fn is_negative(&self) -> bool {
@@ -204,7 +218,7 @@ impl Money {
 
     /// Multiply by a decimal factor (quantity, percentage) with explicit rounding.
     pub fn mul(&self, factor: Decimal, rounding: Rounding) -> Result<Money> {
-        Money::from_decimal(self.to_decimal() * factor, self.currency, rounding)
+        Money::from_decimal(self.to_decimal().checked_mul(factor).ok_or(CoreError::Overflow)?, self.currency, rounding)
     }
 
     /// Split into weighted shares; remainder cents go to the largest shares first,
@@ -243,7 +257,7 @@ impl Money {
         if rate.from != self.currency {
             return Err(CoreError::CurrencyMismatch(self.currency, rate.from));
         }
-        Money::from_decimal(self.to_decimal() * rate.rate, rate.to, rounding)
+        Money::from_decimal(self.to_decimal().checked_mul(rate.rate).ok_or(CoreError::Overflow)?, rate.to, rounding)
     }
 }
 

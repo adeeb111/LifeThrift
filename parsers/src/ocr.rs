@@ -5,6 +5,9 @@
 use crate::receipt::TextLine;
 use crate::{ParseError, Result};
 
+/// Largest image read: 100 megapixels, about 400 MB once decoded (a phone photo is 12-50; receipts and screenshots far less).
+pub const MAX_PIXELS: u64 = 100_000_000;
+
 pub trait Ocr {
     fn recognize(&self, image: &[u8]) -> Result<Vec<TextLine>>;
     fn name(&self) -> &'static str;
@@ -61,6 +64,11 @@ mod windows_ocr {
 
             let decoder = BitmapDecoder::CreateAsync(&stream).map_err(err)?.get().map_err(err)?;
             let (w, h) = (decoder.OrientedPixelWidth().map_err(err)?, decoder.OrientedPixelHeight().map_err(err)?);
+            // The size comes from the header; Windows decodes the full image before scaling it,
+            // so a few-MB file claiming 900 megapixels would cost gigabytes. Refuse it here.
+            if u64::from(w) * u64::from(h) > MAX_PIXELS {
+                return Err(ParseError::TooLarge(format!("image is {w} x {h} pixels; the most is 100 megapixels")));
+            }
             let max = OcrEngine::MaxImageDimension().map_err(err)?;
             let scale = (max as f64 / w.max(h) as f64).min(1.0);
             let transform = BitmapTransform::new().map_err(err)?;

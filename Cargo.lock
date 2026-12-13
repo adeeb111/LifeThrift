@@ -2516,6 +2516,7 @@ dependencies = [
  "cfb 0.10.0",
  "chrono",
  "csv",
+ "flate2",
  "hex",
  "lopdf",
  "lt-capture",

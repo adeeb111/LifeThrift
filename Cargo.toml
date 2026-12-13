@@ -55,6 +55,8 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+# A wrapped amount is worse than a refused file: overflow panics (lt-parse turns that into an error).
+overflow-checks = true
 
 # The vendored OpenSSL's objects name a debug-symbol file that isn't kept, so every test binary got hundreds of
 # LNK4099 lines that buried real output. Linker errors still stop the build.

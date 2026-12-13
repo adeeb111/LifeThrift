@@ -63,6 +63,9 @@ pub fn parse(bytes: &[u8], account_id: &str, resolve: &mut dyn FnMut(&str, Curre
     // so it's skipped instead of doubling holdings. Identical rows in one file are told apart by count.
     let mut repeats: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (i, rec) in rdr.records().enumerate() {
+        if i >= 200_000 {
+            return Err(ParseError::TooLarge("more than 200,000 rows".into()));
+        }
         let n = i + 2;
         let rec = match rec {
             Ok(r) => r,
@@ -102,6 +105,16 @@ pub fn parse(bytes: &[u8], account_id: &str, resolve: &mut dyn FnMut(&str, Curre
             }
         };
         let qty = if price.minor != 0 && get(c_price).is_empty() { "1".to_string() } else { qty };
+        // A plain decimal ("10", "0.25"), never "1e309", "NaN" or text. Zero only where the share
+        // count doesn't matter (some exports print 0 shares on a dividend or fee).
+        let zero_ok = matches!(act, TradeAction::Dividend | TradeAction::Fee | TradeAction::ReturnOfCapital);
+        match rust_decimal::Decimal::from_str_exact(&qty) {
+            Ok(q) if q > rust_decimal::Decimal::ZERO || (zero_ok && q.is_zero()) => {}
+            _ => {
+                skipped.push((n, format!("quantity '{}' is not a number", qty.chars().take(40).collect::<String>())));
+                continue;
+            }
+        }
         let fees = Money::parse(&get(c_fee), cur).map(|m| m.abs()).unwrap_or(Money::zero(cur));
         let security_id = resolve(&sym, cur);
         let fp = format!("{account_id}|{date}|{sym}|{}|{qty}|{}|{}|{}", act.as_str(), price.minor, price.currency.code(), fees.minor);
