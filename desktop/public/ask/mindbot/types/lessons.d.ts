@@ -176,6 +176,13 @@ export declare function askRel(question: string): Promise<Answer | null>;
 export declare function answer(question: string): Promise<Answer | null>;
 /** Whether a message names something you taught (a thing, a kind, something like it): then what was taught is asked
  *  first, before small talk ("are krells afraid of thunder?") or files. */
+/** Names you gave a thing ("the ottawa core is PE1-OTT", "our main office is HQ-2"): what you called it and the name,
+ *  for reading the next question by the name (Topogram pilot MB-T08). A name is one word written with a capital, a
+ *  digit or a dash; "the creek is cold" gives none. */
+export declare function namesGiven(): {
+    called: string;
+    name: string;
+}[];
 export declare function mentions(text: string): boolean;
 /** A turn about what was taught rather than teaching: "study Tambers" (with the host's teachers), "confirm that",
  *  "forget what Ada taught you", "how well do you know Tambers?", "why can't you tell me whether ...". */

@@ -13,6 +13,9 @@ export interface FactRow extends Item {
     v2?: V2Fact;
     /** v2: order of learning (the engine reads its facts back in this order) */
     n?: number;
+    /** v1: which reader wrote it, when not store.ts ('knowledge': knowledge.ts, rows of spreadsheets, who is whose,
+     *  places). Each reader replaces only its own rows of a source; a forget of the source takes them all. */
+    via?: 'knowledge';
 }
 /** Pages per engine. */
 export declare const BUCKETS = 256;
@@ -40,7 +43,7 @@ export declare class FactTable {
     sources(engine?: Engine): string[];
     /** Puts in place the rows of these sources, for one engine: what each source had before goes in the same change
      *  (a source with no rows given loses all it had). The new generation. */
-    replaceSources(engine: Engine, bySource: Map<string, FactRow[]>): number;
+    replaceSources(engine: Engine, bySource: Map<string, FactRow[]>, via?: FactRow['via']): number;
     /** Every row of one source, from both engines. How many went. */
     forget(src: string): number;
     /** Every row of one engine (or all). */

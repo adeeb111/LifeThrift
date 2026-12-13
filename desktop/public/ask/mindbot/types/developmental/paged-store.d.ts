@@ -1,5 +1,5 @@
 import type { Item } from '../contracts.js';
-export type Kind = 'said' | 'answers' | 'life' | 'glossary' | 'pins';
+export type Kind = 'said' | 'answers' | 'life' | 'glossary' | 'pins' | 'entities' | 'lessons';
 /** How many pages each kind spreads over (said is the one that grows; the others stay small). */
 export declare const PAGES: Record<Kind, number>;
 /** Pages kept in memory at once. */

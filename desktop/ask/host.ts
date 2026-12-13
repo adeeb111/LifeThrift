@@ -14,7 +14,12 @@ export interface Bridge {
 const ymd = (d?: Date) => d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : undefined;
 
 export const HELLO = 'Ask about your money.';
-export const HELP = 'Try "what did I spend on groceries last month", "can I afford $400", "what bills are due", "how are my goals".';
+/* only questions the pinned MindBot reads: "what bills are due" and "how are my goals" wait for MB-L01 and MB-L02 */
+export const HELP = 'Try "what did I spend on groceries last month", "can I afford $400", "what bills do I have due", "how much did I send home this year".';
+/** The chat is cleared at every lock (src/pages/ask.ts wipeAskTraces); what Ask was told to remember stays. */
+export const CLEARS = 'The chat clears when you lock. What you tell it to remember stays, in the vault.';
+/** Memory's map with nothing in it. */
+export const MAP_EMPTY = 'What you tell Ask to remember shows here.';
 
 export function makeHost(lt: Bridge) {
   return {
@@ -36,18 +41,19 @@ export function makeHost(lt: Bridge) {
   };
 }
 
-/** MindBot's KeptStore over what the vault holds: read once, written back shortly after each change. */
+/** MindBot's KeptStore over what the vault holds: read once, written back as soon as a change is made. The changes of
+ *  one step (several keys at once) go in one write; one write at a time, in order, so a later one never loses to an
+ *  earlier one. main.ts also flushes after every turn, before the next question can be sent. */
 export function vaultStore(initial: Record<string, string>, save: (all: Record<string, string>) => Promise<void>, failed: (e: unknown) => void) {
   const m = new Map(Object.entries(initial));
-  let timer: ReturnType<typeof setTimeout> | undefined, dirty = false, last: Promise<void> = Promise.resolve();
+  let queued = false, dirty = false, last: Promise<void> = Promise.resolve();
   const flush = (): Promise<void> => {
-    if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
     if (!dirty) return last;
     dirty = false;
-    last = save(Object.fromEntries(m)).catch(e => { dirty = true; failed(e); });
+    last = last.then(() => save(Object.fromEntries(m))).catch(e => { dirty = true; failed(e); });
     return last;
   };
-  const later = () => { dirty = true; if (timer !== undefined) clearTimeout(timer); timer = setTimeout(() => void flush(), 400); };
+  const later = () => { dirty = true; if (queued) return; queued = true; queueMicrotask(() => { queued = false; void flush(); }); };
   return {
     store: {
       getItem: (k: string) => m.get(k) ?? null,

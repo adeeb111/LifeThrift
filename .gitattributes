@@ -1,0 +1,3 @@
+# The pinned MindBot package and the files built from it are checked byte for byte (desktop/ask/build.mjs --check):
+# never convert their line endings.
+desktop/public/ask/** -text

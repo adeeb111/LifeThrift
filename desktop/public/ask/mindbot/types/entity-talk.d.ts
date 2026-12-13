@@ -9,6 +9,8 @@ export declare const LIMITS: {
 };
 /** Erases every named person and thing and every fact about them (purgeTold in forget-told.ts). */
 export declare function purgeEntities(): void;
+/** Whether any fact about a named person or thing is kept (the index only: nothing loaded). */
+export declare const hasEntityFacts: () => boolean;
 export declare function load(): E.Book;
 interface Told {
     name: string;
