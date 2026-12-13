@@ -185,6 +185,8 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 Unlock::Remembered
             };
             let sess = session::unlock(&d, how)?;
+            // Pasted screenshots left from last time (a crash, a closed window): never kept past a session.
+            clean_inbox(&d.join("inbox"), 0);
             *state.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(sess);
             return Ok(json!(true));
         }
@@ -233,6 +235,7 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             let mut g = state.session.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(s) = g.as_ref() {
                 session::save_anchor(s);
+                clean_inbox(&s.data_dir.join("inbox"), 0);
             }
             *g = None;
             return Ok(json!(true));
@@ -655,7 +658,8 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
                 let path = PathBuf::from(p);
                 info.file_name = path.file_name().map(|n| n.to_string_lossy().to_string());
                 if v.enabled(lt_capture::KEY).map_err(s)? {
-                    if let Ok(bytes) = std::fs::read(&path) {
+                    let small = std::fs::metadata(&path).is_ok_and(|m| m.len() as usize <= lt_capture::MAX_DOCUMENT_BYTES);
+                    if let Ok(bytes) = if small { std::fs::read(&path) } else { Err(std::io::Error::other("too large")) } {
                         if bytes.len() <= lt_capture::MAX_DOCUMENT_BYTES {
                             let doc_id = lt_core::new_id();
                             let sha = lt_parsers::sha256_hex(&bytes);
@@ -851,6 +855,12 @@ pub fn api(state: State<'_, AppState>, method: String, args: Value) -> R {
             drop(guard);
             let items = worker::run("email", &path, &json!({ "currency": base.code() }))?;
             let items: Vec<Value> = serde_json::from_value(items).map_err(s)?;
+            // An email file can say anything (a web page can drop one into Downloads): the first call only says what
+            // it found; nothing is saved until the person presses Add (save: true), as with pasted text.
+            if args["save"].as_bool() != Some(true) {
+                let what: Vec<Value> = items.iter().map(|i| crate::email::describe(&i["notice"])).filter(|d| !d.is_null()).collect();
+                return Ok(json!({ "found": what }));
+            }
             let mut g = state.session.lock().map_err(|_| "busy")?;
             let sess = g.as_mut().ok_or("locked")?;
             let v = &mut sess.vault;

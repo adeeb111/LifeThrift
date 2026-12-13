@@ -27,12 +27,24 @@ export function startIntake(isUnlocked: () => boolean) {
   listen<number>("phone", (e) => {
     toast(`${e.payload} receipt${e.payload > 1 ? "s" : ""} from your phone`, false, { label: "Review", icon: "receipt", run: () => go("capture") });
   }).catch(() => {});
-  // Emails saved to Downloads from any mail app come in by themselves.
+  // Emails saved to Downloads from any mail app: say what they hold, add them only when the person presses Add
+  // (any page can drop a file into Downloads, so a file alone never changes the vault).
   listen<string[]>("inbox_email", async (e) => {
     if (!unlocked()) return;
+    const found: { path: string; what: string[] }[] = [];
     for (const path of e.payload.slice(0, 20)) {
-      try { emailSummary(await call("email_import", { path }), true); } catch { /* not a money email */ }
+      try {
+        const r = await call<{ found: string[] }>("email_import", { path });
+        if (r.found.length) found.push({ path, what: r.found });
+      } catch { /* not a money email */ }
     }
+    const all = found.flatMap((f) => f.what);
+    if (!all.length) return;
+    toast(all.slice(0, 2).join(" · ") + (all.length > 2 ? ` +${all.length - 2}` : ""), false, {
+      label: "Add", icon: "plus", run: async () => {
+        for (const f of found) { try { emailSummary(await call("email_import", { path: f.path, save: true })); } catch (err) { toast(String(err), true); } }
+      },
+    });
   }).catch(() => {});
 }
 

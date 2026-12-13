@@ -285,7 +285,7 @@ export async function importEmails(given?: string) {
   const path = given ?? await pickFile("Emails (.eml, .msg) or a mailbox export (.mbox)", ["eml", "msg", "mbox"]);
   if (!path) return;
   try {
-    emailSummary(await call("email_import", { path }));
+    emailSummary(await call("email_import", { path, save: true }));
     go("capture");
   } catch (e) { toast(String(e), true); }
 }

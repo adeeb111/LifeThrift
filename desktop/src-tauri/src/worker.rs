@@ -8,6 +8,50 @@ use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(45);
 const MAX_OUT: u64 = 64 * 1024 * 1024;
+/// Memory the worker may use: a statement or receipt needs a few hundred MB at most; a "PDF bomb" gets stopped.
+#[cfg(windows)]
+const MAX_MEMORY: usize = 1536 * 1024 * 1024;
+
+/// The worker's Windows job: capped memory, no processes of its own, and gone if LifeThrift goes (closing the
+/// last handle kills what is in it, so a crash of the app can't leave a reader running).
+#[cfg(windows)]
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    fn confine(child: &std::process::Child) -> Option<Job> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        // SAFETY: plain Win32 calls on a job made here and the child's own handle, which outlives this call.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let job = Job(job);
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+            info.BasicLimitInformation.ActiveProcessLimit = 1;
+            info.ProcessMemoryLimit = MAX_MEMORY;
+            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const info).cast(), size) == 0 {
+                return None;
+            }
+            if AssignProcessToJobObject(job.0, child.as_raw_handle()) == 0 {
+                return None;
+            }
+            Some(job)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateJobObjectW and is closed once.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
 
 fn worker_path() -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -27,6 +71,15 @@ pub fn run(op: &str, file: &std::path::Path, args: &Value) -> Result<Value, Stri
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = cmd.spawn().map_err(|e| format!("couldn't start the file reader: {e}"))?;
+    #[cfg(windows)]
+    let job = Job::confine(&child);
+    #[cfg(windows)]
+    if job.is_none() {
+        // Without its limits the reader doesn't run: a file is never read unconfined.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("couldn't start the file reader safely".into());
+    }
     // Drain stdout on its own thread while the worker runs. Reading only after
     // it exits deadlocks once the output is bigger than the pipe buffer
     // (about 4 KB on Windows, i.e. any real statement).
