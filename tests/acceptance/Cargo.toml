@@ -24,6 +24,7 @@ lt-parsers.workspace = true
 lt-quotes.workspace = true
 lt-invoice.workspace = true
 lt-desk.workspace = true
+lt-ask.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true
 serde_json.workspace = true

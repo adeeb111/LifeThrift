@@ -124,6 +124,67 @@ fn receipt_card_and_card_payment_are_one_expense() {
 }
 
 #[test]
+fn money_back_from_a_shop_comes_off_spending() {
+    let mut v = vault();
+    account(&mut v, "chq", AccountKind::Chequing);
+    let rows = vec![
+        txn("2026-11-03", -12000, "SAMPLE OUTDOOR STORE #12", "a"),
+        txn("2026-11-15", 12000, "SAMPLE OUTDOOR STORE #12", "b"),
+        txn("2026-11-05", -9000, "EXAMPLE SHOES", "c"),
+        txn("2026-11-20", 3000, "EXAMPLE SHOES", "d"),
+        txn("2026-11-25", 580000, "PAYROLL SAMPLE EMPLOYER", "e"),
+        // Money in from a shop never paid: left as it is.
+        txn("2026-11-26", 2500, "SAMPLE MARKETPLACE SELLER", "f"),
+    ];
+    v.execute(MoneyCmd::ImportTransactions { account_id: "chq".into(), rows, source_kind: "csv".into(), batch_id: "b1".into(), statement: None, skipped_locked: 0 }.into_command()).unwrap();
+    lt_capture::reconcile::find_matches(&mut v).unwrap();
+    let linked: i64 = v.conn().query_row("SELECT COUNT(*) FROM txn WHERE refund_of IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(linked, 2, "the full and the part refund, not pay or an unknown seller");
+    let flow = lt_money::cash_flow(&v, d("2026-11-01"), d("2026-11-30"), Currency::CAD).unwrap();
+    assert_eq!(flow.expenses.minor, 6000, "120 back in full, 30 of 90 back");
+    assert_eq!(flow.income.minor, 582500, "refunds aren't income");
+    // Run again: nothing linked twice.
+    lt_capture::reconcile::find_matches(&mut v).unwrap();
+    assert_eq!(lt_money::cash_flow(&v, d("2026-11-01"), d("2026-11-30"), Currency::CAD).unwrap().expenses.minor, 6000);
+}
+
+#[test]
+fn a_yearly_plan_is_found_from_two_charges() {
+    let mut v = vault();
+    account(&mut v, "visa", AccountKind::CreditCard);
+    let rows = vec![
+        txn("2025-01-10", -11999, "SAMPLE CLOUD STORAGE YEARLY", "y1"),
+        txn("2026-01-10", -11999, "SAMPLE CLOUD STORAGE YEARLY", "y2"),
+        // Two visits months apart aren't a plan.
+        txn("2026-03-02", -4500, "EXAMPLE BARBER", "b1"),
+        txn("2026-07-19", -4500, "EXAMPLE BARBER", "b2"),
+    ];
+    v.execute(MoneyCmd::ImportTransactions { account_id: "visa".into(), rows, source_kind: "csv".into(), batch_id: "b1".into(), statement: None, skipped_locked: 0 }.into_command()).unwrap();
+    let r = lt_money::recurring_charges(&v, 800, d("2026-12-15")).unwrap();
+    assert_eq!(r.len(), 1, "{:?}", r.iter().map(|x| &x.counterparty).collect::<Vec<_>>());
+    assert_eq!(r[0].next_expected, d("2027-01-10"));
+}
+
+#[test]
+fn a_habit_isnt_a_double_charge() {
+    let mut v = vault();
+    account(&mut v, "visa", AccountKind::CreditCard);
+    let mut rows = vec![];
+    // Two bus fares a day, four days: a habit.
+    for (i, day) in ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"].iter().enumerate() {
+        rows.push(txn(day, -335, "SAMPLE TRANSIT FARE", &format!("row:{i}a")));
+        rows.push(txn(day, -335, "SAMPLE TRANSIT FARE", &format!("row:{i}b")));
+    }
+    // The same dinner twice, once: worth asking about.
+    rows.push(txn("2026-11-07", -4599, "EXAMPLE BISTRO", "row:x1"));
+    rows.push(txn("2026-11-07", -4599, "EXAMPLE BISTRO", "row:x2"));
+    v.execute(MoneyCmd::ImportTransactions { account_id: "visa".into(), rows, source_kind: "csv".into(), batch_id: "b1".into(), statement: None, skipped_locked: 0 }.into_command()).unwrap();
+    let s = lt_capture::reconcile::find_matches(&mut v).unwrap();
+    let again: Vec<_> = s.iter().filter(|x| x.reason.contains("charged again")).collect();
+    assert_eq!(again.len(), 1, "only the dinner: {:?}", again.iter().map(|x| &x.reason).collect::<Vec<_>>());
+}
+
+#[test]
 fn receipt_that_doesnt_add_up_is_never_accepted() {
     let mut v = vault();
     let r = Receipt {
