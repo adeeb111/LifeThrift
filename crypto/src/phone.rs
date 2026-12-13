@@ -161,7 +161,7 @@ mod tests {
 mod xcheck {
     use super::*;
     #[test]
-    #[ignore]
+    #[ignore = "manual cross-check with the phone's WebCrypto code: needs LT_XCHECK=<folder> (see the comment above)"]
     fn xcheck() {
         let dir = std::path::PathBuf::from(std::env::var("LT_XCHECK").unwrap());
         let k = PhoneKey::derive("correct horse", [9; 16], 100_000);

@@ -5,7 +5,7 @@ let tab = "dates";
 
 export default async function household(root: HTMLElement) {
   const redo = () => { root.replaceChildren(); household(root); };
-  root.append(h("header", { class: "page" }, h("h1", {}, "Household"), h("div", { class: "spacer" }),
+  root.append(h("header", { class: "page" }, h("h1", {}, "Home items"), h("div", { class: "spacer" }),
     h("button", { class: "btn", onclick: () => addAsset(redo) }, icon("car"), "Thing you own"),
     h("button", { class: "btn primary", onclick: () => addDate(redo) }, icon("calendar"), "Date to remember")));
   root.append(tabs([["dates", "Dates", "calendar"], ["things", "Things", "car"]], tab, (k) => { tab = k; redo(); }));

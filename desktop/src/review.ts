@@ -18,19 +18,27 @@ export async function foundCard(): Promise<HTMLElement> {
   const f = await call("money_found");
   if (!f.items.length) return card("Money found", "gift", empty("Nothing odd this month. Duplicates, price rises and fees show up here."));
   const max = Math.max(...f.items.map((i: any) => i.amount.minor), 1);
+  const counted = f.items.filter((i: any) => i.kind !== "new_repeating");
+  const fresh = f.items.filter((i: any) => i.kind === "new_repeating");
   return card("Money found", "gift",
     h("div", { class: "found-head" },
       h("div", {}, h("div", { class: "big" }, money(f.total, { whole: false })), h("div", { class: "small muted" }, "worth a look this month")),
       f.fixed.minor ? h("span", { class: "tag ok" }, icon("check"), `${money(f.fixed)} sorted`) : null),
-    ...f.items.slice(0, 8).map((i: any) => {
-      const [ic, label] = FOUND[i.kind] ?? ["info", i.kind];
-      return h("div", { class: "row click", title: "See where this came from", onclick: () => i.txn_ids[0] && showSource(i.txn_ids[0]) },
-        icon(ic),
-        h("div", { class: "grow" }, h("div", {}, i.title), h("div", { class: "small muted" }, label, i.yearly ? ` · ${money(i.yearly, { whole: true })}/yr` : "", i.fixed ? " · removed" : "")),
-        h("div", { class: "mini-bar", "aria-hidden": "true" }, h("i", { style: `width:${Math.max(6, (i.amount.minor * 100) / max)}%` })),
-        h("span", { class: `amt${i.fixed ? " muted" : ""}` }, money(i.amount)));
-    }),
+    ...counted.slice(0, 8).map((i: any) => row(i, max)),
+    // New repeating charges are worth knowing about but aren't money lost: listed apart, outside the total.
+    fresh.length ? h("div", { class: "small muted found-sub" }, icon("calendar"), " New repeating charges, not in the total") : null,
+    ...fresh.slice(0, 4).map((i: any) => row(i, max, true)),
     f.items.some((i: any) => i.kind === "duplicate" && !i.fixed) ? h("button", { class: "btn", onclick: () => go("capture") }, icon("list"), "Review duplicates") : null);
+}
+
+function row(i: any, max: number, aside = false): HTMLElement {
+  const [ic, base] = FOUND[i.kind] ?? ["info", i.kind];
+  const label = i.kind === "duplicate" && i.times > 2 ? `Charged ${i.times} times` : base;
+  return h("div", { class: "row click", title: "See where this came from", onclick: () => i.txn_ids[0] && showSource(i.txn_ids[0]) },
+    icon(ic),
+    h("div", { class: "grow" }, h("div", {}, i.title), h("div", { class: "small muted" }, label, i.yearly ? ` · ${money(i.yearly, { whole: true })}/yr` : "", i.fixed ? " · removed" : "")),
+    h("div", { class: "mini-bar", "aria-hidden": "true" }, h("i", { style: `width:${Math.max(6, (i.amount.minor * 100) / max)}%` })),
+    h("span", { class: `amt${i.fixed || aside ? " muted" : ""}` }, money(i.amount)));
 }
 
 const MON = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];

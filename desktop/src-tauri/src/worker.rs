@@ -14,7 +14,8 @@ fn worker_path() -> Result<std::path::PathBuf, String> {
     let dir = exe.parent().ok_or("no app folder")?;
     let name = if cfg!(windows) { "lt-parse.exe" } else { "lt-parse" };
     let p = dir.join(name);
-    if p.exists() { Ok(p) } else { Err("the file reader (lt-parse) is missing; reinstall LifeThrift".into()) }
+    // An empty file is the stand-in build.rs makes when the sidecar wasn't built (tests, a dev build).
+    if std::fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false) { Ok(p) } else { Err("the file reader (lt-parse) is missing; reinstall LifeThrift".into()) }
 }
 
 pub fn run(op: &str, file: &std::path::Path, args: &Value) -> Result<Value, String> {

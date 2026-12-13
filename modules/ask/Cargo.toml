@@ -16,3 +16,6 @@ rusqlite.workspace = true
 [dev-dependencies]
 lt-capture.workspace = true
 lt-household.workspace = true
+
+[lints]
+workspace = true

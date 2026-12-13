@@ -111,11 +111,20 @@ pub fn merchants(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency, limit
     let subs: Vec<String> = recurring_charges(v, 400, to)?.into_iter().map(|r| display_name(&al, &r.counterparty)).collect();
     let six = months_back(to, 5);
     let hist = spend_rows(v, six, month_end(month_start(to)), cur)?;
+    // Each shop's last six months, by name: every row's name worked out once (it was once per shop per row).
+    let mut by_month: HashMap<String, Vec<i64>> = HashMap::new();
+    for (d, p, amt, _, _) in &hist {
+        let idx = (d.year() * 12 + d.month() as i32) - (six.year() * 12 + six.month() as i32);
+        if (0..6).contains(&idx) {
+            by_month.entry(display_name(&al, p)).or_insert_with(|| vec![0i64; 6])[idx as usize] += amt;
+        }
+    }
     let mut g: HashMap<String, (i64, usize, NaiveDate, HashMap<String, usize>)> = HashMap::new();
     let mut sample: HashMap<String, String> = HashMap::new();
     for (d, p, amt, cat, first) in &rows {
-        sample.entry(display_name(&al, p)).or_insert_with(|| match_pattern(p));
-        let e = g.entry(display_name(&al, p)).or_insert((0, 0, *d, HashMap::new()));
+        let name = display_name(&al, p);
+        sample.entry(name.clone()).or_insert_with(|| match_pattern(p));
+        let e = g.entry(name).or_insert((0, 0, *d, HashMap::new()));
         e.0 += amt;
         e.1 += usize::from(*first);
         e.2 = e.2.max(*d);
@@ -127,15 +136,7 @@ pub fn merchants(v: &Vault, from: NaiveDate, to: NaiveDate, cur: Currency, limit
         .into_iter()
         .filter(|(_, e)| e.0 > 0)
         .map(|(name, (sum, count, last, cats))| {
-            let mut months = vec![0i64; 6];
-            for (d, p, amt, _, _) in &hist {
-                if display_name(&al, p) == name {
-                    let idx = (d.year() * 12 + d.month() as i32) - (six.year() * 12 + six.month() as i32);
-                    if (0..6).contains(&idx) {
-                        months[idx as usize] += amt;
-                    }
-                }
-            }
+            let months = by_month.get(&name).cloned().unwrap_or_else(|| vec![0i64; 6]);
             Merchant {
                 pattern: sample.get(&name).cloned().unwrap_or_default(),
                 subscription: subs.contains(&name),

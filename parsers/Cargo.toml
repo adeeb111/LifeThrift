@@ -31,3 +31,6 @@ windows = { version = "0.58", features = ["Media_Ocr", "Graphics_Imaging", "Stor
 [[bin]]
 name = "lt-parse"
 path = "src/bin/lt-parse.rs"
+
+[lints]
+workspace = true

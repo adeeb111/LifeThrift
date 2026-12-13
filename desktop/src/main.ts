@@ -131,6 +131,28 @@ async function shell() {
 }
 
 let lockedByHand = false;
+
+/** A passphrase field with its own show / hide eye, always visible. */
+function secret(input: HTMLInputElement): HTMLElement {
+  const eye: HTMLButtonElement = h("button", { type: "button", class: "btn icon ghost", title: "Show", "aria-label": "Show passphrase", onclick: () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    eye.replaceChildren(icon(show ? "eye-off" : "eye"));
+    eye.title = show ? "Hide" : "Show";
+  } }, icon("eye"));
+  return h("div", { class: "pw" }, input, eye);
+}
+
+/** Runs a button's work once: the button is off and says what is happening until it ends (a second click does
+ *  nothing; never looks hung). */
+async function pressed(btn: HTMLButtonElement, doing: string, run: () => Promise<void>) {
+  if (btn.disabled) return;
+  const was = [...btn.childNodes];
+  btn.disabled = true;
+  btn.replaceChildren(icon("clock"), doing);
+  try { await run(); } finally { btn.disabled = false; btn.replaceChildren(...was); }
+}
+
 async function showLock() {
   app.className = "locked";
   wipeAskTraces();
@@ -147,28 +169,28 @@ async function showLock() {
     box.append(
       h("h1", {}, "Your money, on your PC"),
       h("p", { class: "muted" }, "No account. Nothing leaves this computer unless you choose."),
-      field("Passphrase", pass), field("Again", again), field("This device", name),
-      h("button", { class: "btn primary", onclick: async () => {
-        if (pass.value !== again.value) return toast("Passphrases don't match", true);
-        try {
-          const r = await call<{ recovery: string }>("create", { passphrase: pass.value, device_name: name.value });
-          await modal("Your recovery secret", h("div", {},
-            h("p", {}, "Write this down. It's the only way back in if you forget your passphrase. There is no reset."),
-            h("div", { class: "secret" }, r.recovery)), [{ label: "I wrote it down", primary: true, run: () => {} }], { sticky: true });
-          shell();
-        } catch (e) { toast(String(e), true); }
-      } }, icon("check"), "Create vault"),
+      field("Passphrase", secret(pass)), field("Again", secret(again)), field("This device", name),
+      h("button", { class: "btn primary", onclick: (e: MouseEvent) => pressed(e.currentTarget as HTMLButtonElement, "Making your vault…", async () => {
+        if (pass.value !== again.value) return toast("Passphrases don't match.", true);
+        let r: { recovery: string };
+        try { r = await call<{ recovery: string }>("create", { passphrase: pass.value, device_name: name.value }); } catch (e) { return toast(String(e), true); }
+        await modal("Your recovery secret", h("div", {},
+          h("p", {}, "Write this down. It's the only way back in if you forget your passphrase. There is no reset."),
+          h("div", { class: "secret" }, r.recovery)), [{ label: "I wrote it down", primary: true, run: () => {} }], { sticky: true });
+        shell();
+      }) }, icon("check"), "Create vault"),
       h("button", { class: "btn ghost", onclick: restoreDialog }, icon("download"), "Restore a backup"),
     );
     return;
   }
   const pass = h("input", { type: "password", autocomplete: "current-password", placeholder: "Passphrase" });
-  const unlock = async () => {
-    try { await call("unlock", { passphrase: pass.value }); shell(); } catch (e) { toast(String(e), true); pass.select(); }
-  };
+  const go1: HTMLButtonElement = h("button", { class: "btn primary", onclick: () => unlock() }, icon("lock"), "Unlock");
+  const unlock = () => pressed(go1, "Unlocking…", async () => {
+    try { await call("unlock", { passphrase: pass.value }); } catch (e) { toast(String(e), true); pass.select(); return; }
+    shell();
+  });
   pass.addEventListener("keydown", (e) => e.key === "Enter" && unlock());
-  box.append(h("h1", {}, "Welcome back"), pass,
-    h("button", { class: "btn primary", onclick: unlock }, icon("lock"), "Unlock"),
+  box.append(h("h1", {}, "Welcome back"), secret(pass), go1,
     h("button", { class: "btn ghost", onclick: recoverDialog }, icon("key"), "Use recovery secret"));
   pass.focus();
 }

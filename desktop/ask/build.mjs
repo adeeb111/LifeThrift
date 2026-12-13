@@ -19,12 +19,14 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const out = resolve(here, '..', 'public', 'ask');
 
 /* sha256 of the lines "<sha256 of the file>  ./<path>" sorted by path, as `find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum` */
+/** Line endings don't count: a Windows checkout writes CRLF, git keeps LF, and the pin must hold on both. */
+const lf = b => b.includes(13) ? Buffer.from(b.toString('latin1').replace(/\r\n/g, '\n'), 'latin1') : b;
 function treeOf() {
   const files = [];
   const walk = d => { for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else files.push(p); } };
   walk(join(out, 'mindbot'));
   const rel = p => './' + relative(join(out, 'mindbot'), p).split(sep).join('/');
-  const list = files.map(rel).sort().map(r => createHash('sha256').update(readFileSync(join(out, 'mindbot', r))).digest('hex') + '  ' + r + '\n').join('');
+  const list = files.map(rel).sort().map(r => createHash('sha256').update(lf(readFileSync(join(out, 'mindbot', r)))).digest('hex') + '  ' + r + '\n').join('');
   return { tree: createHash('sha256').update(list).digest('hex').slice(0, 16), count: files.length };
 }
 if (process.argv[2] === '--check') {

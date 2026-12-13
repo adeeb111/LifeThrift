@@ -227,15 +227,26 @@ fn spend(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Opt
         let r = st.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
         r.into_iter().filter(|n| fits(n, about)).collect()
     };
-    let shops = |f, t| -> Result<Vec<lt_money::spending::Merchant>> { Ok(lt_money::spending::merchants(v, f, t, cur, 500)?.into_iter().filter(|m| fits(&m.name, about)).collect()) };
+    // The shop list for the stretch asked and the one before, each read once (it is the slow part of an answer).
+    type Shops = Vec<lt_money::spending::Merchant>;
+    let now_all: Shops = lt_money::spending::merchants(v, from, to, cur, 500)?;
+    let prev_cell: std::cell::OnceCell<Shops> = std::cell::OnceCell::new();
+    let prev_all = || -> Result<&Shops> {
+        if let Some(p) = prev_cell.get() {
+            return Ok(p);
+        }
+        let p = lt_money::spending::merchants(v, pf, pt, cur, 500)?;
+        Ok(prev_cell.get_or_init(|| p))
+    };
+    let shops_now = || -> Vec<&lt_money::spending::Merchant> { now_all.iter().filter(|m| fits(&m.name, about)).collect() };
     let sum = |f, t| -> Result<i64> { Ok(lt_money::spending_by_category(v, f, t, cur)?.iter().filter(|c| names.contains(&c.name)).map(|c| c.spent.minor).sum()) };
     // A category with nothing in it gives way to a shop of the same name ("rent": nothing sorted into Rent /
     // mortgage, but four payments to the landlord).
-    let empty_category = !names.is_empty() && sum(from, to)? == 0 && !shops(from, to)?.is_empty();
+    let empty_category = !names.is_empty() && sum(from, to)? == 0 && !shops_now().is_empty();
     if !names.is_empty() && !empty_category {
         let (now, then) = (sum(from, to)?, sum(pf, pt)?);
-        let mut why: Vec<String> = lt_money::spending::merchants(v, from, to, cur, 500)?
-            .into_iter()
+        let mut why: Vec<String> = now_all
+            .iter()
             .filter(|m| m.category.as_ref().is_some_and(|c| names.contains(c)))
             .take(2)
             .map(|m| format!("{}: {} ({})", m.name, fmt(m.total), plural(m.count, "time", "times")))
@@ -245,11 +256,11 @@ fn spend(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Opt
     }
 
     // ...then a shop.
-    let now = shops(from, to)?;
+    let now = shops_now();
     if !now.is_empty() {
         let total: i64 = now.iter().map(|m| m.total.minor).sum();
         let count: usize = now.iter().map(|m| m.count).sum();
-        let then: i64 = shops(pf, pt)?.iter().map(|m| m.total.minor).sum();
+        let then: i64 = prev_all()?.iter().filter(|m| fits(&m.name, about)).map(|m| m.total.minor).sum();
         let mut why = vec![plural(count, "payment", "payments")];
         why.extend(change(total, then, cur));
         let check = empty_category.then(|| format!("None of it is sorted into {}.", names.join(" or ")));
@@ -257,16 +268,15 @@ fn spend(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Opt
     }
     // ...then a kind of shop ("coffee", "gas", "takeout"): the shops LifeThrift knows of that kind.
     if let Some((kind, of_kind)) = kind_of(about) {
-        let at = |f, t| -> Result<Vec<lt_money::spending::Merchant>> { Ok(lt_money::spending::merchants(v, f, t, cur, 500)?.into_iter().filter(|m| of_kind(&m.name)).collect()) };
-        let now = at(from, to)?;
+        let now: Vec<_> = now_all.iter().filter(|m| of_kind(&m.name)).collect();
         let total: i64 = now.iter().map(|m| m.total.minor).sum();
-        let then: i64 = at(pf, pt)?.iter().map(|m| m.total.minor).sum();
+        let then: i64 = prev_all()?.iter().filter(|m| of_kind(&m.name)).map(|m| m.total.minor).sum();
         let mut why: Vec<String> = now.iter().take(2).map(|m| format!("{}: {} ({})", m.name, fmt(m.total), plural(m.count, "time", "times"))).collect();
         why.extend(change(total, then, cur));
         return Ok(said(format!("{} on {kind} {label}.", fmt(Money::from_minor(total, cur))), why, None));
     }
     let year_ago = today - Duration::days(365);
-    if !shops(year_ago, today)?.is_empty() {
+    if lt_money::spending::merchants(v, year_ago, today, cur, 500)?.iter().any(|m| fits(&m.name, about)) {
         return Ok(said(format!("Nothing at {about} {label}."), vec![], None));
     }
     Ok(said(format!("No category or shop called \"{about}\"."), vec![], Some("Ask by a category name, like the ones on Spending.".into())))

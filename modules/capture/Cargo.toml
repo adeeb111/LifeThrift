@@ -14,3 +14,6 @@ rust_decimal.workspace = true
 lt-money.workspace = true
 sha2.workspace = true
 hex.workspace = true
+
+[lints]
+workspace = true

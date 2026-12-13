@@ -14,6 +14,7 @@ const fine = $('fine');
 
 if (!lt) {
   fine.textContent = 'Open Ask from LifeThrift.';
+  $<HTMLTextAreaElement>('q').placeholder = '';
 } else {
   document.documentElement.dataset.theme = lt.theme() === 'dark' ? 'lt-dark' : 'lt';
   const kept = await lt.load();
@@ -47,5 +48,9 @@ if (!lt) {
     if (!askedTwice($('forget'), 'Forget all?')) return;
     await bot.forget(); view.clear(); await vs.flush();
   });
+  // The box is off in the page until here: an Enter pressed while MindBot loads would add a newline and send nothing.
+  q.disabled = false; $<HTMLButtonElement>('send').disabled = false;
+  q.placeholder = 'Ask about your money';
+  q.value = q.value.trim();
   q.focus();
 }

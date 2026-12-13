@@ -409,6 +409,12 @@ async function reconcile(a: any, done: () => void) {
     } }]);
 }
 
+/** On a card or a loan, whether the balance is owed or in your favour (a bare figure doesn't say). */
+const LIABILITY = ["credit_card", "line_of_credit", "loan", "mortgage"];
+const owes = (a: any) => LIABILITY.includes(String(a.kind).toLowerCase()) && a.balance.minor
+  ? h("span", { class: `tag ${a.balance.minor < 0 ? "warn" : "ok"}` }, a.balance.minor < 0 ? "owed" : "in credit")
+  : null;
+
 async function accounts(body: HTMLElement) {
   const [list, chg, buf] = await Promise.all([call<any[]>("accounts"), changeCard(), bufferCard()]);
   // One total per currency: never add dollars and taka together.
@@ -416,7 +422,7 @@ async function accounts(body: HTMLElement) {
   for (const x of list) totals.set(x.balance.currency, (totals.get(x.balance.currency) ?? 0) + x.balance.minor);
   const accts = card("Accounts", "bank",
     ...(list.length
-      ? list.map((a) => h("div", { class: "row" }, h("span", { class: "grow" }, a.name), h("span", { class: "small muted" }, a.last_activity ? shortDate(a.last_activity) : ""), amt(a.balance, false),
+      ? list.map((a) => h("div", { class: "row" }, h("span", { class: "grow" }, a.name), h("span", { class: "small muted" }, a.last_activity ? shortDate(a.last_activity) : ""), owes(a), amt(a.balance, false),
           h("button", { class: "btn ghost", title: a.locked_through ? `Reconciled through ${shortDate(a.locked_through)}` : "Reconcile with a statement", "aria-label": "Reconcile",
             style: a.locked_through ? "" : "opacity:.5", onclick: () => reconcile(a, () => accounts(body)) }, icon(a.locked_through ? "lock" : "check"))))
       : [empty("No accounts yet")]),

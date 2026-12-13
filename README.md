@@ -45,6 +45,14 @@ A new feature is a new folder under `modules/` plus one line in `desktop/src-tau
 
 ## Build (Windows)
 
+You need Rust (MSVC), Node.js, the Visual Studio C++ Build Tools, WebView2 and Perl. The vault's encryption
+(SQLCipher) builds OpenSSL from source, and that needs Perl: install Strawberry Perl
+(`winget install StrawberryPerl.StrawberryPerl`) and open a new terminal.
+
+The first build takes a long time (about 30 minutes for debug and again for release, most of it compiling OpenSSL);
+later builds reuse it. The `LNK4099 PDB 'ossl_static.pdb' was not found` lines while linking are harmless: OpenSSL's
+debug-symbol file isn't kept.
+
 ```
 cd desktop
 npm install
@@ -64,6 +72,9 @@ npm run build
 The `mobile/dist` folder is a static site (GitHub Pages works).
 
 ## Tests
+
+Tests don't need the `lt-parse` sidecar: without it a debug build uses an empty stand-in (with a warning) and the app
+says the file reader is missing. A release build stops until the real one is built.
 
 ```
 cargo test --workspace

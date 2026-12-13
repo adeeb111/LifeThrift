@@ -27,3 +27,6 @@ lt-desk.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true
