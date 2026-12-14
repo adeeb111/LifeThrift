@@ -60,6 +60,9 @@ export type Consolidated = {
     box: number;
     due: number;
     failures: number;
+    /** Wall-clock time (ms) before which the word is not reviewed again, so spacing is in time as well as in
+     *  activity: a word in box b waits 2^b hours (T10-34). Absent: due by activity alone. */
+    dueAt?: number;
 } | {
     kind: "construction";
     lang: string;
@@ -73,7 +76,8 @@ export type Consolidated = {
     position: Position;
     deps: Dep[];
 };
-export type GapKind = "unknown-word" | "unknown-language" | "unknown-construction" | "ambiguous" | "conflict" | "reinterpretation";
+/** ("limit": statements read but not kept, past the derivation limit) */
+export type GapKind = "unknown-word" | "unknown-language" | "unknown-construction" | "ambiguous" | "conflict" | "reinterpretation" | "limit";
 export type LanguageGap = {
     id: string;
     kind: GapKind;
@@ -213,6 +217,9 @@ export declare class LanguageModel {
         words: string[];
         position: Position;
     }>>;
+    /** the items that showed each construction (by template key) and each operator marker (lang, op, phrase, place):
+     *  what consolidating them rests on */
+    readonly shownBy: Map<string, Item[]>;
     readonly slotForms: Map<string, Map<string, number>>;
     readonly surfaces: Map<string, Template[]>;
     readonly kinds: Map<string, Set<Kind>>;
@@ -271,6 +278,7 @@ export declare class LanguageModel {
     /** Concepts a word can mean in one language, through its inflected forms under the language's grammar pack. */
     lookup(lang: string, key: string): string[];
     private learnAffixes;
+    private shown;
     private learnConstructions;
     /** "" for a bare form whose affixed form is known, "-x" / "x-" for a known stem plus an affix, "?" otherwise. */
     formLabel(lang: string, key: string): string;
@@ -322,6 +330,8 @@ export type ParseResult = {
     lexemes: string[];
     tokens: TokenView[];
     identified: ReturnType<LanguageModel["identify"]>;
+    /** readings from constructions seen far less often (a dialect, a second sense): kept beside the reading, not dropped */
+    minority?: LangMeaning[];
 } | {
     state: "ambiguous";
     options: LangMeaning[];
@@ -375,7 +385,10 @@ export declare function graphemes(value: string): string[];
 export declare function modelOf(state: LanguageState, use?: LanguageBudget): LanguageModel;
 /** Remove a source and everything that depended on it, including consolidated words and constructions. */
 export declare function forgetLanguageSource(s: LanguageState, source: string): void;
-/** Detach a source's raw text. What was consolidated from it stays; unconsolidated evidence from it is dropped. */
+/** Detach a source's raw text: its sentences (labelled or not) are dropped. What stays: what was consolidated from it,
+ *  the words it taught one by one (glosses), the facts read from it (derivations, kept by interpretAll only while every
+ *  word they were read with is still known), and its gaps and practice as history. To remove all of it, forget the
+ *  source (forgetLanguageSource). */
 export declare function closeLanguageBook(s: LanguageState, source: string): void;
 export declare function recordGap(s: LanguageState, gap: Omit<LanguageGap, "id" | "count" | "status">): LanguageGap | undefined;
 export declare function hashString(value: string): string;
@@ -414,6 +427,13 @@ export type Competence = {
     affixes: string[];
     level: "none" | "recognition" | "vocabulary" | "comprehension" | "communication";
 };
+/** What is held out with `held`: every copy of a held sentence under another id, every aligned pair holding it, and
+ *  every utterance with the same meaning in any language (its translation), so nothing held out is learned (H8-37). */
+export declare function heldOutWith(state: LanguageState, held: readonly {
+    id: string;
+    text?: string;
+    meaning?: LangMeaning;
+}[]): Set<string>;
 /** Measured by four-fold cross-validation over labelled utterances, rebuilding the model without each fold.
  *  Consolidated knowledge is left out so nothing from the held-out fold leaks in. */
 export declare function assessCompetence(state: LanguageState, lang: string, ocrModels?: string[], options?: {
@@ -421,7 +441,9 @@ export declare function assessCompetence(state: LanguageState, lang: string, ocr
     maxItems?: number;
     budget?: LanguageBudget;
 }): Competence;
-/** The proposition an asserted statement makes, over concept identities. Roles are ordered by name. */
+/** The proposition an asserted statement makes, over concept identities. Arguments are ordered by the role's place in
+ *  the grammar (subject, object, then others by name), so "agent" and "subject", "theme" and "patient" make the same
+ *  atom whichever name a source used. */
 export declare function atomOf(meaning: LangMeaning): {
     relation: string;
     args: string[];

@@ -21,6 +21,9 @@ export interface Know {
     at: number;
     facts: Fact3[];
     defs: Record<string, Def>;
+    /** other files' definitions of a term, when they say something else (review 1, H1-7: a disagreement is shown, never
+     *  settled by which file was read first) */
+    also?: Record<string, Def[]>;
     /** names that recur (people, places, companies, characters): how often, in which files */
     names: Record<string, {
         n: number;
@@ -45,11 +48,11 @@ export declare function csvRecords(lines: {
 export declare function csvCells(line: string, sep: string): string[];
 /** Everything learned from these files. `pause` yields to the app between files (the reading stays gentle). */
 export declare function learnKnowledge(docs: Doc[], pause?: () => Promise<unknown>, now?: number): Promise<Know>;
-export declare function saveKnow(k: Know): void;
+export declare function saveKnow(k: Know): Promise<boolean>;
 /** Reads what was learned into memory (once a session; Ask calls it before answering). */
 export declare function loadKnow(): Promise<Know | null>;
 export declare function know(): Know | null;
-export declare function forgetKnow(): void;
+export declare function forgetKnow(): Promise<void>;
 /** Takes one file out of what was learned across your files (forget.ts): its facts, definitions, quotes, and the
  *  names only it gave. Whether anything went. */
 export declare function forgetKnowFrom(path: string): Promise<boolean>;
@@ -58,9 +61,11 @@ export declare function withoutFiles(k: Know, isIt: (path: string) => boolean): 
 /** Forgets what was learned from one file (after it is redacted): learned again from it as it is next time. Throws when
  *  the notes on this computer could not be written (forgotten for this session only), so that is said. */
 export declare function forgetFileKnow(path: string): Promise<void>;
+/** `differ`: the files say different things of it; every one is shown with its file, none picked (review 1, H1-7) */
 export interface Found {
     text: string;
     cites: Src[];
+    differ?: boolean;
 }
 /** An answer from what Ask has learned, or null. Reads only questions of a few shapes: who or what someone or something
  *  is, what a word means, a fact about someone ("Sam Lee's phone", "the father of Ophelia"), everything about a name,

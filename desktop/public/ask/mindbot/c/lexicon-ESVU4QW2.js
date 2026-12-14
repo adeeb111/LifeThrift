@@ -1,1 +1,0 @@
-import{a,b,c,d,e,f,g,h}from"./chunk-DK75T7PG.js";import"./chunk-PZIIQEWS.js";export{f as familyOf,c as isAdjWord,d as isAdvWord,b as isVerbWord,e as lexReady,a as loadLex,h as otherWords,g as sensesOf};

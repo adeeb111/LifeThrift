@@ -27,18 +27,11 @@ export interface Fact {
     /** what the sentence makes it depend on ("subject to the landlord's written approval") */
     conditions?: string[];
 }
-/** A number as a document writes it, with its sign: "1,234.56", "1.234,56", "1 234,56", "1'234.56", "-200", "\u2212200",
- *  "(200.00)" (an accountant's minus). Null when it is not one number. */
-export declare function readNumber(raw: string): number | null;
-/** The amounts of money in a text, with sign and currency, and where each is. */
-export declare function moneyIn(text: string): {
-    n: number;
-    cur: string;
-    raw: string;
-    at: number;
-    end: number;
-}[];
-/** The plain numbers in a text that are not money, dates or parts of names ("INV-10", "Q3"), with their sign. */
+import { readNumber, moneyIn } from './amount';
+export { readNumber, moneyIn };
+/** The plain numbers in a text that are not money, dates or parts of names ("INV-10", "Q3"), with their sign. Glued
+ *  units count ("10kg"; an ordinal, "the 5th", is a place in order, not a value), each side of a range counts ("10-20" is 10 and 20), a fraction is its value
+ *  ("1/2" is 0.5) and "1e5" is 100000. */
 export declare function numbersIn(text: string): {
     n: number;
     raw: string;

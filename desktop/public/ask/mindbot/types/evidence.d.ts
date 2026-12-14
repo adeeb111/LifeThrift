@@ -13,8 +13,16 @@ export declare function counts(s: string): {
     n: number;
     of: string;
 }[];
-/** What a question asks for: a date, an amount, a count, or something else. */
+/** What a question asks for: a date, an amount, a count, or something else. The words it starts with decide; else the
+ *  thing it names, which is the last such word before what it is of or for ("the total number of pages" is a count,
+ *  "the deadline for the payment" a date: review 1, T11-34). */
 export declare function asksFor(q: string): 'date' | 'money' | 'count' | null;
+/** The kind of value a question asks for, with the words it asks with ("cost" in "what does the roof cost", "start
+ *  date"): how it asks, not what it is about, so a search weighs them nothing when no file has them (find.ts). */
+export declare function askedValue(q: string): {
+    kind: 'date' | 'money' | 'count';
+    words: string;
+} | null;
 /** Lines from different files that give different values for what was asked: the files disagree. */
 export declare function disagree(q: string, lines: {
     text: string;
@@ -32,7 +40,8 @@ export declare function judge(o: {
     absent?: string[]; /** the field the lines give, when it is not the one asked about */
     otherField?: string; /** only the user's own pinned notes answer */
     note?: boolean; /** values differ by file date (newest first) */
-    changed?: boolean;
+    changed?: boolean; /** words asked that no file has, the lines found by meaning only */
+    meant?: string[];
 }): {
     state: State;
     checks: Check[];

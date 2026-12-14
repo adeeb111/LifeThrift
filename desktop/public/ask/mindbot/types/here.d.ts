@@ -18,6 +18,8 @@ export interface Span {
     to: number;
 }
 export declare const numberOf: (w: string) => number;
+/** How many pages are read for headings when a file has no contents list. */
+export declare const HEADING_PAGES = 1500;
 /** Chapters: the contents list, or failing that the pages that open with a heading ("Chapter N", "Part N", "Unit 3",
  *  "Introduction", "1. Methods"). */
 export declare function chapters(h: Here): Promise<Mark[]>;

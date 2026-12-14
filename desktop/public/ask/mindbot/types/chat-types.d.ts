@@ -9,7 +9,8 @@ import type { Doc, Corpus } from './find';
 export interface Cite {
     path: string;
     name: string;
-    where: string;
+    where: string; /** the part of the file the line is in (its first 600 characters): what the answer rests on holds the names it holds, though the line itself doesn't name them */
+    part?: string;
     page?: number; /** the file's version when it was cited */
     ver?: number; /** what the file is and holds ("Invoice · Acme Ltd · $3,100.00 · 4 Mar 2026") */
     facts?: string; /** the line the answer came from, to mark when the file opens */
@@ -35,7 +36,8 @@ export type Reply = ({
     text: string;
     steps: string[];
     shown: number;
-    cites: Cite[];
+    cites: Cite[]; /** how far it can be trusted, as the answer it came from */
+    state?: State;
 } | {
     kind: 'multi';
     parts: {
@@ -66,7 +68,9 @@ export type Reply = ({
 } | {
     kind: 'calc';
     formula: string;
-    result: string;
+    result: string; /** the money it is in, shown before the result ("$") */
+    unit?: string; /** what the result rests on that is not exact */
+    note?: string;
 } | BookReply | {
     kind: 'sum';
     totals: [string, number][];
@@ -143,7 +147,8 @@ export type Reply = ({
             a: string;
             year?: number;
         };
-    };
+    }; /** where it came from, when it is MindBot's built-in knowledge (a pack): shown with it */
+    from?: string;
 } | {
     kind: 'ranked';
     op: import('./ontology').Op;

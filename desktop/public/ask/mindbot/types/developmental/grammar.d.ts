@@ -42,21 +42,25 @@ export type GrammarPack = {
         definite: string;
     };
     /** Words for the speaker and the listener, by grammatical position. Concept ids are fixed: self, listener. */
+    /** `written`: how the word is written inside a sentence when it is not as in `subject` (English I). */
     pronouns: Record<string, {
         subject: string;
         object: string;
         person: 1 | 2 | 3;
         number: "sg" | "pl";
+        written?: string;
     }>;
     morphology: {
         thirdSingular: Inflect[];
         past: Inflect[];
         plural: Inflect[];
     };
+    /** `participle`: the past participle when it is not the past (eaten), for "may have eaten". */
     irregular: {
         verbs: Record<string, {
             thirdSingular?: string;
             past?: string;
+            participle?: string;
         }>;
         nouns: Record<string, string>;
     };
@@ -85,7 +89,7 @@ export type Morphology = {
     }[];
 };
 export declare function setMorphology(code: string, morphology?: Morphology): void;
-export declare function inflectVerb(pack: GrammarPack, lemma: string, form: "base" | "thirdSingular" | "past"): string;
+export declare function inflectVerb(pack: GrammarPack, lemma: string, form: "base" | "thirdSingular" | "past" | "participle"): string;
 export declare function pluralOf(pack: GrammarPack, lemma: string): string;
 /** Every way a surface form could come from a base form under this pack, most specific first. English labels are
  *  base, thirdSingular, past and plural; engine 2 packs label a form by its table (present, past, future, stem,
@@ -108,6 +112,8 @@ export type NounPhrase = {
     pronoun?: string;
     mass?: boolean;
     lemma?: string;
+    /** "the cat" rather than "a cat" (engine 1; engine 2 packs choose articles by position). */
+    definite?: boolean;
     /** A gender learned from agreement, used by engine 2 packs in place of their gender rules. */
     gender?: "m" | "f" | "n";
 };

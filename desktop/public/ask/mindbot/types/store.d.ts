@@ -13,7 +13,10 @@ export interface FileItem extends Item {
     evidence: string;
     file: string;
     engine?: 'v1';
-    src?: string;
+    src?: string; /** the file's version by content (lifecycle.ts docVersion) */
+    docv?: string;
+    /** a value the line says held before ("was") or will hold ("will be"): not the current one */ tense?: 'past' | 'future';
+    /** what the line makes the value depend on ("if paid early") */ cond?: string[];
 }
 /** Who or what a name is: a person (by a title) or an organisation, and the key that finds it again. */
 export declare function entityOf(name: string): {
@@ -30,9 +33,12 @@ export declare const rejected: () => {
     text: string;
     why: string;
 }[];
-/** Brings the store in step with the files given: new and changed files read, gone files forgotten. */
+/** Brings the store in step with the files given: new and changed files read. Files missing from the list are
+ *  forgotten only when the list is every file there is (doc-list.ts); otherwise answers use only the files given. */
 export declare function sync(docs: FileDoc[]): FileItem[];
 export declare const fileItems: () => FileItem[];
+/** What is held from the files this turn was given (all held, when the turn was given every file) */
+export declare const fileItemsNow: () => FileItem[];
 /** The files whose facts are held now. */
 export declare const filePaths: () => string[];
 export declare function forgetFiles(): void;

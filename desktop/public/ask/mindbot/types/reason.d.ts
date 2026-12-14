@@ -1,3 +1,4 @@
+import { monthWord } from './when';
 import type { Item } from './contracts';
 import { type Truth } from './rules';
 import { type Rule as GenericRule } from './developmental/reasoning';
@@ -71,5 +72,6 @@ export declare function counterOf(text: string, known: Background, disjoint?: re
 export declare function wordProblem(text: string): string | null;
 export declare const HOLIDAY: Record<string, [number, number]>;
 export declare const MONTHS: string[];
+export { monthWord };
 /** "how many days until christmas", "how long till Dec 25", "days until March 3": counted from today. */
 export declare function daysUntil(text: string, now: Date): string | null;

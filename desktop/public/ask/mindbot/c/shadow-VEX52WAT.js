@@ -1,0 +1,2 @@
+import"./chunk-SBRLHIXV.js";async function p(e,s){let n=globalThis.process?.env?.MINDBOT_SHADOW;if(!n)return;let t=globalThis.__shadowTest??{file:"none",name:""},a="node:fs",r="node:path",i=await import(a),o=await import(r),c=o.basename(t.file||"none").replace(/[^\w.-]/g,"_");i.mkdirSync(n,{recursive:!0}),i.appendFileSync(o.join(n,`${c}.jsonl`),JSON.stringify({t:t.name,q:typeof e=="string"?e.slice(0,300):"(not text)",k:s.kind,a:(s.text??"").slice(0,600)})+`
+`)}export{p as shadowNote};

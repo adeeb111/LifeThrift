@@ -4,7 +4,8 @@ export type Kind = 'both' | 'inverse' | 'passes';
 export interface RelProp {
     rel: string;
     p: Kind;
-    other?: string;
+    other?: string; /** taught as not so ("trust does not pass on") */
+    no?: boolean;
 }
 /** A "be" relation's words, split into its key and its other thing: "married to vera" -> ["be:married to", "vera"];
  *  "the parent of jon" -> ["be:parent of", "jon"]; null when the words are no relation between two things. */

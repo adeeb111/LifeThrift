@@ -34,6 +34,10 @@ export interface MindBot {
     /** whether the conversation itself may be kept between visits (Host.keepConversation): a chat screen keeps it, or
      *  nothing of it on disk, by this one switch */
     readonly keepsConversation: boolean;
+    /** Loads, side by side, the code a first answer needs, so the first reply does not wait on it piece after piece
+     *  (LifeThrift MB-L08: 30 chunks one after another, 6 s in a dev build). For a host to call when its chat opens,
+     *  never on its own: until then MindBot loads nothing. Never throws. */
+    warm(): Promise<void>;
     /** your thumbs up (true) or down (false) on a reply it gave, by the reply's text */
     feedback(reply: string, up: boolean): Promise<void>;
     /** Takes back what one reply kept (its `undo`: a name, a rule, a remembered line, a "when I ask, say"), putting back
@@ -69,9 +73,11 @@ export interface MindBot {
         now?: number;
         deep?: boolean;
     }): Promise<SliceReport[]>;
-    /** Where the curriculum stands: items studied, what is next, what is due, levels per subject, words kept, claims. */
+    /** Where the curriculum stands: items studied, what is next, what is due, levels per subject, words kept, claims.
+     *  With `subjects`, every count is of those subjects only (a host that shows some subjects; review 1 H10-30). */
     curriculum(o?: {
         now?: number;
+        subjects?: (subject: string) => boolean;
     }): Promise<CurriculumProgress>;
     /** A claim read in a document or said in conversation, queued for the mentor desk. It is never answered as fact
      *  until enough teachers agree (checked in study's sleep); false when malformed or already queued. */
@@ -114,7 +120,27 @@ export interface MindBot {
      *  what they replaced, named people and things, standing rules), as "yes, forget everything" does. Files are not
      *  touched: forgetting a file is the app's (forget.ts). Returns how many facts and lessons went. Never throws. */
     purge(): Promise<number>;
+    /** Memory hygiene now (retention.ts): drops what expired in every store, as a quiet spell does. On the turn line,
+     *  in this MindBot's own namespace. Never throws. */
+    maintain(): Promise<import('./retention').Hygiene>;
+    /** Lets this MindBot go for good: its timers stop and it no longer counts as answering, so what MindBots share can be
+     *  let go when the others are quiet. What it kept stays kept. A MindBot dropped without close() is let go the same
+     *  way when it is collected. */
+    close(): void;
+    /** The kill switch (Adeeb, 13 December 2026: every app has one, off by default, turned on and off any time so the
+     *  app can put its own work first). Whether MindBot is on. */
+    readonly on: boolean;
+    /** Turns MindBot on: it answers, indexes and studies again, from what it kept. */
+    turnOn(): void;
+    /** Turns MindBot off: no answers (a reply says it is off), no indexing, no study, no timers; what it built to
+     *  answer is let go, so it costs the app nearly nothing. What it kept on disk stays; forgetting still works. */
+    turnOff(): Promise<void>;
 }
+/** A turn that took longer than its limit (createMindBot turnMs) */
+export declare class TurnTooLong extends Error {
+}
+/** Resolves when the last warm-up started has loaded what it loads. */
+export declare const warmed: () => Promise<void>;
 export declare function createMindBot(o?: {
     host?: Host;
     space?: string;
@@ -187,8 +213,17 @@ export declare function createMindBot(o?: {
     /** The languages this MindBot answers, by code (['en']): the same as Host.languages, which it replaces when given.
      *  A message plainly in another language gets a plain "I only understand English." (Host.words.otherLanguage). */
     languages?: string[];
+    /** Start on or off (MindBot.turnOn/turnOff, the app's kill switch). On unless false: an app keeps its switch and
+     *  passes it here. */
+    on?: boolean;
+    /** The longest a turn may take, in ms (30 s unless set): past it the person gets a reply saying so, and the next
+     *  turn is not held up by it (review 1, H7-14). */
+    turnMs?: number;
 }): MindBot;
-export { respondOnce as respond, type Reply, type Sources };
+/** One turn without an instance, in the host, namespace and store set now: on the turn line like every MindBot's turn,
+ *  so it never runs beside another and never answers from what another set meanwhile (H7-7). */
+export declare function respond(text: string, src: Sources): Promise<Reply>;
+export { type Reply, type Sources };
 export { replyText } from './reply-text';
 export { BUDGET_MB, type Mode, type ModeInfo } from './modes';
 /** What MindBot knows about networks, Windows and Linux, and the machine it runs on (know-how.ts), for any part of

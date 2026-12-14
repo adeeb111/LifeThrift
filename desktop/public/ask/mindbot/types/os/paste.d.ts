@@ -59,7 +59,7 @@ export interface Read {
 export declare const memText: (b: number) => string;
 export declare function winProc(b: string, shown?: string): [string, string, string?] | null;
 /** What a process is, on Windows or Linux, from its name ("svchost.exe", "kworker/0:1H-kblockd"). */
-export declare function procInfo(name: string, os?: 'windows' | 'linux' | 'any'): {
+export declare function procInfo(name: string, os?: 'windows' | 'linux' | 'any', path?: string): {
     what: string;
     verdict: string;
     lookalike?: string;

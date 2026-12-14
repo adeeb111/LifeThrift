@@ -4,5 +4,5 @@ export declare function shapeOf(text: string): string;
 export declare function routeOf(text: string): string | null;
 /** Remember which pack answered. */
 export declare function routed(text: string, pack: string): void;
-/** The route led nowhere this time: forget it. */
+/** The route led nowhere this time: forget it (the one routeOf gave, not every route alike, review 1, H7-50). */
 export declare function unroute(text: string): void;

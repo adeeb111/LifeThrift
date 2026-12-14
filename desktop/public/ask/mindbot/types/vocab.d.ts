@@ -20,7 +20,7 @@ export declare const useVocab: (v: Vocab) => void;
 export declare const loadVocab: () => Promise<void>;
 /** Forgets every word meaning learned from your files ("forget my files", forget.ts). It is learned across all files
  *  together, so one document can't be taken out of it on its own. */
-export declare const forgetVocab: () => void;
+export declare const forgetVocab: () => Promise<void>;
 /** Keeps what was learned (vocab-from.ts, after taking a document out). */
 export declare const keepVocab: (v: Vocab) => void;
 /** Learns from the files' text, a little at a time (`pause` gives way to you between steps). */

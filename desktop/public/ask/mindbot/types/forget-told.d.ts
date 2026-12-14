@@ -9,16 +9,20 @@ export declare const lastKept: () => string | null;
 /** Forgets what the last kept sentence made, in every store, by when it was made (from the start of its turn), not
  *  by its words: an older fact that shares them stays. Returns how many things went. */
 export declare function forgetLast(): Promise<number>;
+/** Whether the last forget of told knowledge took everything out of every store (false: some of it is still kept). */
+export declare const forgotWhole: () => boolean;
 /** Forgets what was made from `from` to `to` (one turn, from its start to its end), in every store of told knowledge:
- *  what one reply kept, for "forget that" and for Undo (index.ts, a reply's `undo` "told <from> <to>"). How many went. */
+ *  what one reply kept, for "forget that" and for Undo (index.ts, a reply's `undo` "told <from> <to>"). How many went;
+ *  forgotWhole() says whether every store let it go. */
 export declare function forgetBetween(from: number, to: number): Promise<number>;
 /** Whether a turn (from `from` to `to`) kept anything told: a fact about you or your people, a fact about something
- *  named, or a lesson. Stores whose keys did not change in the turn (`touched`) are not read, so a turn that kept
- *  nothing costs nothing here. */
+ *  named, a lesson, a taught answer, a card, a word, a pinned answer or a standing rule. Stores whose keys did not
+ *  change in the turn (`touched`) are not read, so a turn that kept nothing costs nothing here. */
 export declare function madeBetween(from: number, to: number, touched: {
     said?: boolean;
     entities: boolean;
     lessons: boolean;
+    told?: boolean;
 }): Promise<boolean>;
 /** What a sentence would make if it were told now: read by `read` (the same steps as any turn) into an empty memory
  *  of its own, with this conversation's notes put back after. Nothing of the reading stays. */

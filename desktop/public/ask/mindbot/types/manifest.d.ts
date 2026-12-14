@@ -6,6 +6,7 @@ export interface Stamp {
     entities: string | null;
     lessons: string | null;
     said: string;
+    told: string;
 }
 export declare function stamp(): Promise<Stamp>;
 /** Which stores changed between two stamps */
@@ -13,6 +14,7 @@ export declare function changedSince(was: Stamp): Promise<{
     said: boolean;
     entities: boolean;
     lessons: boolean;
+    told: boolean;
 }>;
 /** A fingerprint of everything told and taught (the paged store's index, lessons, named things): any change, another
  *  fingerprint (reuse.ts keys answers with it) */

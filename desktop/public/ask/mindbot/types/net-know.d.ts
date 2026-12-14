@@ -1,5 +1,6 @@
 /** term → [plain meaning, other names people use]. Kept short: one or two sentences each. */
 export declare const TERMS: Record<string, [string, string[]]>;
+export declare const TERM_CLASHES: string[];
 /** The term a word or phrase names, or null. */
 export declare const termOf: (w: string) => string | null;
 /** Well-known ports (IANA registry): service → [port(s), protocol, what it is]. */

@@ -29,13 +29,14 @@ export interface Machine {
     }[];
     /** where the figures came from */
     from: 'host' | 'browser' | 'node';
-    /** browser figures are rough: deviceMemory is rounded to a power of two and capped at 8 GB */
+    /** browser figures are rough: deviceMemory is rounded to a power of two (up or down) and capped at 8 GB */
     rough?: boolean;
 }
 /** The machine now (kept for 30 seconds: asking the OS is not free). */
 export declare function machine(host?: Host): Promise<Machine | null>;
-/** The last machine seen, without asking again (null when never asked). */
-export declare const lastMachine: () => Machine | null;
+/** The last machine seen for this host (or for no host), without asking again (null when never asked): never another
+ *  host's (review 1, H7-42). */
+export declare const lastMachine: (host?: Host) => Machine | null;
 export declare const forgetMachine: () => void;
 export { pressure } from './pressure';
 /** The operating system MindBot itself runs on, as Node or the browser says (null when neither can tell): for when the

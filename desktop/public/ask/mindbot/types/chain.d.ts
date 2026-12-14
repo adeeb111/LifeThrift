@@ -9,12 +9,16 @@ export interface Fact {
     neg: boolean;
     if?: string;
     said: string;
+    most?: boolean;
+    freq?: string;
+    past?: boolean;
 }
 export interface Chained {
     text: string;
     why: string;
 }
-/** Loads the table once (about 10 KB). A failure leaves it empty: comparisons are then read only as said. */
+/** Loads the table once (about 10 KB). A failure leaves it empty for now: comparisons are then read only as said, and
+ *  the next call tries again (review 1, H7-33). */
 export declare function loadRelations(): Promise<void>;
 /** an adjective's direct opposites ("old" -> "young", "new") */
 export declare function opposites(a: string): string[];

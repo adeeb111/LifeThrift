@@ -42,7 +42,11 @@ export type SliceReport = {
     ran: boolean;
     /** why nothing (or not everything) ran: busy, resources:<reason>, done, stopped */
     waited?: string;
+    /** a lessons item learned into the language memory */
     studied?: string;
+    /** a facts item read for the education teacher to vouch from: not learned into memory, so never called studied,
+     *  never reviewed and never graded (H8-63, H8-64) */
+    read?: string;
     reviewed: number;
     sleep?: {
         steps: string[];
@@ -57,8 +61,12 @@ export type SliceReport = {
     };
 };
 export type CurriculumProgress = {
+    /** lessons items, and how many are learned; `read` of `facts`: facts items read for the education teacher */
     items: number;
     studied: number;
+    read: number;
+    facts: number; /** items past the cortex's 128, not studied */
+    dropped: number;
     next: string | null;
     due: number;
     domains: Record<string, {
@@ -78,6 +86,7 @@ export type CurriculumProgress = {
 export declare function buildCurriculum(packages: readonly EducationPackage[]): {
     items: CurriculumItem[];
     parts: Map<string, CurriculumPart>;
+    dropped: string[];
 };
 /** The facts of every studied facts item: what the education teacher may vouch for. */
 export declare function studiedFacts(state: CurriculumState, packages: readonly EducationPackage[]): PackageFact[];
@@ -102,6 +111,9 @@ export type SliceOptions = {
 };
 /** One idle slice: study the next item, review due cards, then sleep (consolidate, check claims). Never throws. */
 export declare function studySlice(o: SliceOptions): Promise<SliceReport>;
+/** Makes the engine's "mentor-accepted" source hold exactly the kept accepted claims; nothing when it already does.
+ *  Safe to run any number of times, so a write cut off between the kept state and the engine is finished by the next. */
+export declare function syncAccepted(mind: MindBotV2, accepted: LearnedClaim[]): Promise<void>;
 /** Forgets every claim that came from `source` (a document forgotten, forget.ts): waiting, accepted or refused. When
  *  an accepted one went and `mind` is given, the claims the engine treats as accepted are written again without it.
  *  How many claims went. */
@@ -115,7 +127,9 @@ export declare function queueClaim(kept: Pick<Kept, "getItem" | "setItem">, clai
     negative?: boolean;
     source: string;
 }, now?: number): boolean;
-/** Where the curriculum stands. `mind` (optional) adds how many words the language memory has kept. */
-export declare function progress(kept: Pick<Kept, "getItem">, packages: EducationPackage[], mind?: MindBotV2, now?: number): Promise<CurriculumProgress>;
+/** Where the curriculum stands. `mind` (optional) adds how many words the language memory has kept. With `subjects`,
+ *  the lessons, what is due, what is next and the subjects are of those subjects only; words and claims (read in your
+ *  own files and chat, not in a subject) stay whole. */
+export declare function progress(kept: Pick<Kept, "getItem">, packages: EducationPackage[], mind?: MindBotV2, now?: number, subjects?: (subject: string) => boolean): Promise<CurriculumProgress>;
 /** The education packages MindBot comes with, checked; a package that fails to load or check is left out. */
 export declare function educationPackages(): Promise<EducationPackage[]>;

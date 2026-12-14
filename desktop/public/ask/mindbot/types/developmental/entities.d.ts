@@ -79,8 +79,6 @@ export interface Forms {
     legal: string;
     initials: string;
 }
-/** A name in the forms compared: as written, plain (case, accents, possessive and punctuation gone), its core (legal
- *  suffix and a leading "the" gone) and the initials of the core. */
 export declare function forms(name: string): Forms;
 /** How well a mention fits a name, and why; 0 when it does not. */
 export declare function score(mention: string, name: string): {
