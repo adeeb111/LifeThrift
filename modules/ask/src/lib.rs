@@ -78,6 +78,7 @@ fn said(answer: String, why: Vec<String>, check: Option<String>) -> Option<Said>
 
 /// Answer one question from the vault. `None`: not a question this module can answer.
 pub fn answer(v: &Vault, today: NaiveDate, cur: Currency, rates: &[FxRate], q: &Question) -> Result<Option<Said>> {
+    let q = &Question { about: q.about.as_deref().and_then(topic), ..q.clone() };
     match q.kind.as_str() {
         "spend" => spend(v, today, cur, q),
         "afford" => afford(v, today, cur, rates, q),
@@ -90,6 +91,31 @@ pub fn answer(v: &Vault, today: NaiveDate, cur: Currency, rates: &[FxRate], q: &
 }
 
 // ---------------------------------------------------------------- words and figures
+
+/// What a question is about, without the words around it: "coffee in the" is coffee (the time was read off the end,
+/// its little words left behind), and "how much did I spend" or "spending" is about nothing in particular: all of it.
+fn topic(about: &str) -> Option<String> {
+    const EDGE: &[&str] = &["in", "on", "at", "for", "from", "to", "the", "my", "our", "a", "an", "of", "during", "over", "and", "this", "last", "past"];
+    const ALL: &[&str] = &[
+        "how", "much", "many", "what", "did", "do", "does", "have", "has", "was", "were", "i", "we", "you", "me", "spend", "spent", "spending",
+        "pay", "paid", "money", "total", "all", "everything", "altogether", "overall", "out", "go", "went", "cost", "costs", "in", "on", "the",
+        "my", "our", "of", "is", "it", "so", "far",
+    ];
+    let words: Vec<&str> = about.split_whitespace().collect();
+    let low = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let (mut a, mut b) = (0, words.len());
+    while a < b && EDGE.contains(&low(words[a]).as_str()) {
+        a += 1;
+    }
+    while b > a && EDGE.contains(&low(words[b - 1]).as_str()) {
+        b -= 1;
+    }
+    let kept = &words[a..b];
+    if kept.is_empty() || kept.iter().all(|w| ALL.contains(&low(w).as_str())) {
+        return None;
+    }
+    Some(kept.join(" "))
+}
 
 /// "$1,234.56", "-$12.30", "৳1,500.00"; a code where there is no sign.
 pub fn fmt(m: Money) -> String {
@@ -196,6 +222,18 @@ fn change(now: i64, then: i64, cur: Currency) -> Option<String> {
     }
     let d = now - then;
     Some(format!("{} {} on the time before", if d > 0 { "up" } else { "down" }, fmt(Money::from_minor(d.abs(), cur))))
+}
+
+/// "month", "2 weeks", "year", "45 days".
+fn every(days: i64) -> String {
+    match days {
+        6..=8 => "week".into(),
+        13..=15 => "2 weeks".into(),
+        27..=33 => "month".into(),
+        85..=95 => "3 months".into(),
+        350..=380 => "year".into(),
+        d => format!("{d} days"),
+    }
 }
 
 fn month_start(d: NaiveDate) -> NaiveDate {
@@ -377,6 +415,37 @@ fn due(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Optio
     let repeat: Vec<_> = lt_money::recurring_charges(v, 400, today)?.into_iter().filter(|r| r.next_expected >= today && r.next_expected <= end && r.typical.currency == cur).collect();
     let repeat_sum: i64 = repeat.iter().map(|r| r.typical.minor.abs()).sum();
 
+    // One asked about by name ("when is rent due"): its next date, however far off. A name that fits nothing
+    // gets the whole list below.
+    if let Some(about) = q.about.as_deref() {
+        let bill = v
+            .conn()
+            .prepare("SELECT title, due_on, amount_minor, currency FROM obligation WHERE done=0 ORDER BY due_on")
+            .and_then(|mut st| st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<String>>(3)?)))?.collect::<std::result::Result<Vec<_>, _>>())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|b| fits(&b.0, about));
+        if let Some((title, on, m, c)) = bill {
+            let on = NaiveDate::parse_from_str(&on, "%Y-%m-%d").unwrap_or(today);
+            let amount = match (m, c.as_deref().and_then(|c| Currency::new(c).ok())) {
+                (Some(m), Some(c)) => format!("{} ", fmt(Money::from_minor(m, c))),
+                _ => String::new(),
+            };
+            let check = (on < today).then(|| "Past due.".to_string());
+            return Ok(said(format!("{title}: {amount}due {}.", day(on)), vec![], check));
+        }
+        let charge = lt_money::recurring_charges(v, 400, today)?
+            .into_iter()
+            .filter(|r| r.typical.currency == cur)
+            .find(|r| fits(&lt_money::spending::merchant_name(&r.counterparty), about) || fits(&r.counterparty, about));
+        if let Some(r) = charge {
+            let name = lt_money::spending::merchant_name(&r.counterparty);
+            let next = lt_money::repeats_through(r.next_expected, r.cadence_days, today + Duration::days(800)).find(|d| *d >= today).unwrap_or(r.next_expected);
+            let why = vec![format!("{}, every {}", plural(r.occurrences, "payment", "payments"), every(r.cadence_days))];
+            return Ok(said(format!("{name}: about {} on {}.", fmt(Money::from_minor(r.typical.minor.abs(), cur)), day(next)), why, None));
+        }
+    }
+
     if bills.is_empty() && repeat.is_empty() {
         return Ok(said(format!("Nothing due by {}.", day(end)), vec![], None));
     }
@@ -449,7 +518,7 @@ fn refund(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Op
         return Ok(said(format!("No refunds{from_who} {label}."), vec![], None));
     }
     let total: i64 = rows.iter().map(|r| r.2).sum();
-    let why = rows
+    let mut why: Vec<String> = rows
         .iter()
         .take(2)
         .map(|(who, on, m, _)| {
@@ -457,6 +526,9 @@ fn refund(v: &Vault, today: NaiveDate, cur: Currency, q: &Question) -> Result<Op
             format!("{}: {}, {on}", lt_money::merchants::clean_name(who), fmt(Money::from_minor(*m, cur)))
         })
         .collect();
+    if rows.len() > 2 {
+        why.push(format!("and {} more", rows.len() - 2));
+    }
     let check = (guessed > 0).then(|| format!("{guessed} {} linked to a purchase: money in from a shop you paid.", if guessed == 1 { "isn't" } else { "aren't" }));
     Ok(said(format!("{} back in {}{from_who} {label}.", fmt(Money::from_minor(total, cur)), plural(rows.len(), "refund", "refunds")), why, check))
 }
@@ -525,5 +597,28 @@ mod tests {
         assert!(fits("Eating out", "the eating out"));
         assert!(!fits("Rent", "car"));
         assert!(!fits("Gas", ""));
+    }
+
+    #[test]
+    fn the_words_around_a_topic_go() {
+        assert_eq!(topic("coffee in the").as_deref(), Some("coffee"));
+        assert_eq!(topic("uber eats in the").as_deref(), Some("uber eats"));
+        assert_eq!(topic("the eating out").as_deref(), Some("eating out"));
+        assert_eq!(topic("how much did I spend"), None);
+        assert_eq!(topic("spending"), None);
+        assert_eq!(topic("in the"), None);
+        assert_eq!(topic("Tim Hortons").as_deref(), Some("Tim Hortons"));
+        assert_eq!(topic("money transfers").as_deref(), Some("money transfers"));
+    }
+
+    #[test]
+    fn a_monthly_charge_keeps_its_day() {
+        let d = |y, m, dd| NaiveDate::from_ymd_opt(y, m, dd).unwrap();
+        assert_eq!(lt_money::repeat_on(d(2026, 12, 1), 30, 1), d(2027, 1, 1));
+        assert_eq!(lt_money::repeat_on(d(2026, 12, 5), 30, 1), d(2027, 1, 5));
+        let jan31: Vec<_> = lt_money::repeats_through(d(2027, 1, 31), 31, d(2027, 4, 30)).collect();
+        assert_eq!(jan31, vec![d(2027, 1, 31), d(2027, 2, 28), d(2027, 3, 31), d(2027, 4, 30)]);
+        assert_eq!(lt_money::repeat_on(d(2026, 3, 18), 365, 1), d(2027, 3, 18));
+        assert_eq!(lt_money::repeat_on(d(2026, 12, 4), 14, 2), d(2027, 1, 1));
     }
 }

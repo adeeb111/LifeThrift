@@ -319,6 +319,14 @@ pub fn bank_type_category(kind: &str, money_in: bool) -> Option<&'static str> {
     if has("IO TRANSFER") || has("TRANSFER TO INV") || has("INV 0") || has("TFSA") || has("RRSP") || has("WEALTHSIMPLE") || has("QUESTRADE") {
         return Some("Investing");
     }
+    // Money moved between your own accounts ("TRANSFER TO SAVINGS", "TFR FROM CHQ"): not spending, not a bill. An
+    // e-Transfer or a money-transfer service goes to someone else, and stays as it is.
+    let moved = has("TRANSFER") || word("TFR") || word("XFER");
+    let own = has("SAVINGS") || word("SAV") || word("CHQ") || has("CHEQUING") || has("CHECKING") || has("OWN ACCOUNT") || has("BETWEEN ACCOUNTS")
+        || has("INTERNET TRANSFER") || has("ONLINE TRANSFER") || has("ONLINE BANKING TRANSFER");
+    if moved && own && !has("E-TRANSFER") && !has("ETRANSFER") && !has("INTERAC") {
+        return Some("Transfer");
+    }
     if has("SERVICE CHARGE") || has("MONTHLY FEE") || has("OVERDRAFT") || word("NSF") || has("INTEREST CHARGE") {
         return (!money_in).then_some("Fees");
     }
