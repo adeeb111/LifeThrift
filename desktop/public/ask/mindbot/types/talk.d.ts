@@ -16,7 +16,8 @@ export declare function fill(line: string, v?: string): string;
 export declare function pick(key: string, v?: string, rnd?: () => number): string;
 /** The moment Ask last spoke a line for ("say it like ... instead" rewrites that one). */
 export declare const lastKey: () => string | undefined;
-/** "March 3", "3 Mar", "3rd of March", "3/10" (month first) as "03-03", or null when it is not a real day. */
+/** "March 3", "3 Mar", "3rd of March", "3/10" (in this PC's order of day and month, unless only one order makes a day)
+ *  as "03-03", or null when it is not a real day. */
 export declare function mdOf(s: string): string | null;
 export declare const sayDate: (md: string) => string;
 /** A message in a crisis gets this, and only this: a person to reach now, by where you are. Never stored. */

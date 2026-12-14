@@ -9,12 +9,17 @@ export declare class Ledger {
         relearnChanged?: boolean;
     });
     private now;
+    private spelled;
+    private k;
+    /** The spelling a source is kept under (a forget reaches the stores by it), or the path as given */
+    spelling(path: string): string;
     private held;
     private dirty;
     /** Runs `work` with saving held until it ends: one write for many changes (a turn admitting many documents). */
     batch<T>(work: () => T): T;
     /** Whether the research engine's own tombstones were moved in already (migrate). */
     migrated(): boolean;
+    private strict;
     private save;
     private folderOf;
     private stopped;
@@ -38,6 +43,9 @@ export declare class Ledger {
     /** Lifts the tombstone of a source, or of a folder and every source under it, so it may be learned again. Not
      *  while a forget of it is still under way (finish those first): those stay refused. How many were lifted. */
     relearn(pathOrFolder: string): number;
+    /** A changed source whose old version could not be taken back (review 1, H1-5): its hash is cleared, so the next
+     *  admit finds it changed again and the taking back is tried again. */
+    unsettle(path: string): void;
     /** Lets go of a live source's row (a document the app no longer has: bot.retract). A tombstone, or a forget still
      *  under way, stays. Whether a row went. */
     drop(path: string): boolean;

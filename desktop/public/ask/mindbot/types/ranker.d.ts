@@ -27,7 +27,8 @@ export declare const ready: () => boolean;
 export declare const learnedCount: () => number;
 /** The first `top` passages put in the order the ranker prefers (the rest stay where they were); unchanged until ready. */
 export declare function rerank<P>(ps: P[], f: (p: P) => number[], top?: number): P[];
-/** Forgets every lesson ("Clear" in Memory). */
+/** Forgets every lesson ("Clear" in Memory), and what recent answers showed, so opening an old answer's source does not
+ *  teach it all again (review 1, T4-7). */
 export declare function forgetRanker(): void;
 /** For tests: the lessons as they are. */
 export declare const _lessons: () => Lesson[];

@@ -46,11 +46,21 @@ export type IndexContent = Uint8Array | string;
 export type IndexJob = {
     /** The files to consider. Listing only: nothing is opened here. */
     list(): Iterable<IndexEntry> | AsyncIterable<IndexEntry> | Promise<Iterable<IndexEntry>>;
-    read(entry: IndexEntry): Promise<IndexContent>;
+    /** opts.signal is aborted when the read is given up (past readTimeoutMs): a host that can stop the read should;
+     *  opts.maxBytes is the most worth reading: a host that cannot tell the size first should stop past it. */
+    read(entry: IndexEntry, opts?: {
+        signal?: AbortSignal;
+        maxBytes?: number;
+    }): Promise<IndexContent>;
     /** What to do with a file's content (turn it into text units, learn from it). */
     take(entry: IndexEntry, content: IndexContent): void | Promise<void>;
     /** True when the file is kept as it is now (same date): it is not read again. */
     unchanged?(entry: IndexEntry): boolean | Promise<boolean>;
+    /** The folders list() walks, when it gives every file under them (not only new or changed ones): a file kept from
+     *  under them that a whole listing no longer has is gone (review 1, H1-10). */
+    roots?: readonly string[];
+    /** Called after a whole listing (not cut at maxEntries) with every path it gave, under `roots`. */
+    gone?(listed: ReadonlySet<string>): void | Promise<void>;
 };
 export type SkipReason = "remote" | "host-remote" | "placeholder" | "not-local" | "unsure" | "symlink" | "too-big" | "error" | "timeout" | "binary" | "minified";
 export type IndexStatus = "done" | "partial" | "cooling" | "off" | "busy" | "paused" | "running" | "daily-cap";
@@ -76,6 +86,8 @@ export type IndexReport = {
     detail?: string;
     /** Time spent working and resting in this pass, ms. */
     workMs: number;
+    /** The policy keys the host gave that were not usable, and so kept their defaults (review 1, H8-84). */
+    policy?: string;
     restMs: number;
 };
 export type IndexInfo = {
@@ -98,6 +110,12 @@ type State = {
     dayFiles: number;
     dayBytes: number;
     paused: string | null;
+    /** Files whose read failed or timed out, by attempts: tried again (up to 3 times) before the pass is done, never
+     *  passed over for the whole cooldown (review 1, H1-33). */
+    retry?: Record<string, number>;
+    /** Where in the listing this window starts: a listing cut at maxEntries goes on from here next pass, so files past
+     *  the cut are reached (review 1, H8-86). */
+    listFrom?: number;
 };
 export type IndexerOptions = {
     /** The namespace its state is kept under (the MindBot's space). */
@@ -126,11 +144,19 @@ export type IndexerOptions = {
 export declare const dayOf: (t: number) => string;
 /** A cloud placeholder by its name: iCloud keeps a file that is not downloaded as ".name.icloud". */
 export declare function isPlaceholderName(path: string): boolean;
+/** The policy with each unusable key kept at its default, and the keys that were not usable. */
+export declare function checkPolicy(given: Partial<IndexPolicy> | undefined): {
+    policy: IndexPolicy;
+    bad: string[];
+};
 export declare class Indexer {
     readonly policy: IndexPolicy;
     /** @internal */ readonly o: IndexerOptions;
     /** @internal */ readonly store: Pick<Kept, "getItem" | "setItem" | "removeItem">;
     /** @internal */ readonly ns: string;
+    /** The policy keys that were not usable (each kept its default), said in one line; null when all were. */
+    readonly policyProblem: string | null;
+    /** @internal */ readonly lease: string;
     constructor(options: IndexerOptions);
     /** @internal */ now(): number;
     /** @internal */ load(): State;
@@ -144,6 +170,10 @@ export declare class Indexer {
     pause(why?: string): void;
     /** Forgets everything indexing kept (when the person says "forget my files"). */
     forget(): void;
+    /** @internal Takes or renews the lease on this namespace's store: false when another tab or process holds it. The
+     *  write is read back, so of two that wrote at once only the last one goes on. */
+    hold(): boolean;
+    /** @internal */ release(): void;
     /** One index pass. Never throws: every outcome is a report. manual: the host asked for it now (skips the cooldown
      *  and runs even when background passes are off). */
     run(job: IndexJob, options?: {

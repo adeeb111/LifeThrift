@@ -6,7 +6,8 @@ export declare function sizeOf(s: string): number | null;
 export declare function rateText(bps: number): string;
 export declare function bytesText(bits: number): string;
 export declare function timeText(sec: number): string;
-/** "2 hours", "30 min", "a day", "a month" (30 days): seconds, or null. */
+/** "2 hours", "30 min", "a day", "a month": seconds, or null. A month is taken as 30 days and a year as 365 (a real one
+ *  may be longer); "m" alone is a minute, never a month. */
 export declare function durationOf(s: string): number | null;
 /** How long a transfer takes, with the payload a link really carries (about 94% of line rate over TCP/IPv4 on
  *  Ethernet with a 1500 MTU: 1448 bytes of data in every 1538 on the wire). */

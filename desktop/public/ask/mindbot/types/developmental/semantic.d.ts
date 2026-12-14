@@ -40,5 +40,6 @@ export declare class SemanticMemory {
     inspect(q: Omit<Proposition, "polarity">): {
         state: string;
         claims: Claim[];
+        candidates: Claim[];
     };
 }

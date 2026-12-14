@@ -1,5 +1,5 @@
 export type Kind = 'good_news' | 'plan' | 'setback' | 'receiving';
-export declare const forgetThread: () => void;
+export declare function forgetThread(): void;
 /** Forgets what you said that `hit` finds (words since redacted from a file): those lines go, and what was to be asked
  *  about them. False when they could not be written out of this computer's copy. */
 export declare function forgetSaid(hit: (text: string) => boolean): boolean;

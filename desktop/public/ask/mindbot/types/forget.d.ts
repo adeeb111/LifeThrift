@@ -34,10 +34,11 @@ export interface Forgotten {
     failed: string[];
     vocab?: boolean; /** rows of the one fact table (fact-table.ts), from either engine */
     facts?: boolean; /** the folder index on disk */
-    folder?: boolean;
+    folder?: boolean; /** what was kept about it elsewhere: opened-for questions, notes, pins */
+    derived?: boolean;
 }
 /** Every store a forget reaches, in order: the journal (lifecycle.ts) keeps those not yet reached. */
-export declare const STORES: readonly ['folder', 'files', 'scholar', 'knowledge', 'graph', 'vocab', 'engine', 'facts', 'claims'];
+export declare const STORES: readonly ['folder', 'files', 'scholar', 'knowledge', 'graph', 'vocab', 'engine', 'facts', 'claims', 'derived'];
 /** Forgets one document from every store. A journalled operation: the tombstone (and the list of stores to reach) is
  *  written to the ledger first, then each store is reached and ticked off; a store that fails stays on the list and
  *  is retried each turn (finishForgets), and the tombstone keeps the document from being learned again meanwhile.
@@ -61,11 +62,19 @@ export declare function folderNamed(text: string, folders: string[]): {
 } | null;
 /** "forget Downloads": the folder named let go (by `drop`), and the reply; null when the words name no folder read. */
 export declare function forgetNamed(text: string, folders: string[], drop: (folder: string) => Promise<number>): Promise<string | null>;
+/** A forget that did not reach everything: `stopped` when the tombstone holds (what is left is retried from the
+ *  journal each turn), not when even that could not be written. */
+export declare class NotWhole extends Error {
+    readonly stopped: boolean;
+    readonly failed: string[];
+    constructor(stopped: boolean, failed: string[]);
+}
 /** Revokes a folder: every source under it, in every store (forgetSource each, journalled), and the folder itself
  *  tombstoned so a file under it, known or new, is not learned until relearn(folder). How many sources went. */
 export declare function forgetFolder(folder: string, reach?: Reach): Promise<number>;
 /** "Forget my files": each document given forgotten everywhere (tombstoned, journalled), then every file cache and
- *  the indexing record. How many documents any store held something of. Never throws. */
+ *  the indexing record. How many documents any store held something of. Throws NotWhole, after doing all it could,
+ *  when a store could not be reached. */
 export declare function forgetFiles(paths: string[], reach?: Reach): Promise<number>;
 /** Everything the namespace keeps, in storage and in memory. `before` runs first (the host's research refresh, the
  *  engine cleared), `after` last (a made engine opened again on the empty namespace). Never throws. */

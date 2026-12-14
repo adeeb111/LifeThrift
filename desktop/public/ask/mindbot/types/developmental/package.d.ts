@@ -5,10 +5,13 @@ export declare const PACKAGE_FORMAT = "mindbot-education";
 /** Licences a package may carry. Anything else is refused, so nothing with unclear terms gets in. */
 export declare const LICENCES: readonly ["CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "MIT", "Apache-2.0", "public-domain"];
 export type Licence = typeof LICENCES[number];
+/** `id` is an opaque key: kept when the fact is corrected, never made again from its words (education/ids.json).
+ *  `note` is a short caveat said with the fact ("1000 in SI; Windows counts 1024"). */
 export type PackageFact = {
     id: string;
     atom: Atom;
     negative?: boolean;
+    note?: string;
 };
 export type PackageMeaning = {
     id: string;
@@ -85,11 +88,14 @@ export declare function installPackage(mind: MindBotV2, signed: SignedPackage, o
     previous: string | undefined;
     changed: boolean;
 }>;
-/** Goes back to the release installed before the current one. */
-export declare function rollbackPackage(mind: MindBotV2, id: string): Promise<{
+/** Goes back to the release installed before the current one. The archive keeps its facts, meanings and clauses; its
+ *  lessons come back only from `earlier`, that release itself (checked by its digest), else `lessons: false` says so
+ *  (H8-124). */
+export declare function rollbackPackage(mind: MindBotV2, id: string, earlier?: SignedPackage): Promise<{
     id: string;
     release: string;
     revision: string;
+    lessons: boolean;
 }>;
 /** Removes a package and everything it taught. Refused while another installed package needs it. */
 export declare function uninstallPackage(mind: MindBotV2, id: string): Promise<void>;

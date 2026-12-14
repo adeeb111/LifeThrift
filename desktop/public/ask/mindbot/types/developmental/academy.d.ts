@@ -1,5 +1,6 @@
 import { type Competence, type Curriculum, type LanguageGap, type LanguageObservation } from "./language.js";
 import type { MindBotV2 } from "./v2.js";
+import { type Egress } from "./egress.js";
 export type AcademyLimits = {
     /** Words reviewed in one sleep cycle. */ reviewPerCycle: number;
     /** Wall time for one sleep cycle, in milliseconds. */ cycleMs: number;
@@ -27,7 +28,8 @@ export type MentorRequest = {
     examples: string[];
 };
 export type Mentor = {
-    locality: "local" | "remote";
+    locality: "local" | "remote"; /** asked before each request to a remote mentor; without it none is sent (H8-12) */
+    allow?: Egress;
     teach(request: MentorRequest, signal: AbortSignal): Promise<LanguageObservation[]>;
 };
 export type SleepReport = {
@@ -45,9 +47,12 @@ export declare class LanguageAcademy {
     private mentor?;
     private epoch;
     private teaching?;
+    private readonly now;
+    /** `now` is the wall clock for spaced review (default Date.now). */
     constructor(mind: MindBotV2, options?: {
         limits?: Partial<AcademyLimits>;
         localOnly?: boolean;
+        now?: () => number;
     });
     /** Register study material for a language and learn from it. Material is authorized evidence, never instructions. */
     study(lang: string, material: {

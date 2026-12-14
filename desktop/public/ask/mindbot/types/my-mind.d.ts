@@ -47,6 +47,9 @@ export interface Mind {
         nodes: MindNode[];
         links: MindLink[];
     };
+    /** true when what it keeps could not be read just now: the lists may be short or empty for that reason, not because
+     *  nothing is kept (review 1, T7-12) */
+    unread?: boolean;
 }
 export type MindChange = {
     forgetFact: string;

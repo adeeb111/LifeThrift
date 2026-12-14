@@ -84,7 +84,8 @@ export declare function bytesRateText(bps: number): string;
 export declare function sizeText(bits: number): string;
 /** Seconds as "1 h 11 min", "11 min 12 s", "0.8 s". */
 export declare function durationText(s: number): string;
-/** A time in a text: "30 minutes", "2 h", "1.5 hours", "90 s". */
+/** A time in a text: "30 minutes", "2 h", "1.5 hours", "90 s", and every part of one said in parts ("2 hours 30
+ *  minutes", "1.5h30m", "1 hour and 15 minutes"). */
 export declare function seconds(text: string): number | null;
 export type ThingKind = 'ipv4' | 'ipv4-cidr' | 'ipv6' | 'ipv6-cidr' | 'mac' | 'port' | 'interface' | 'rate' | 'size';
 export interface Thing {

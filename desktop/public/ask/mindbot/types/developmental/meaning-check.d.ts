@@ -24,6 +24,7 @@ export declare class MeaningChecker {
     /** The concepts that raw evidence ties to a word: a gloss, a consolidated lexeme, a pack pronoun or a link from
      *  taught sentences. */
     conceptsFor(lang: string, key: string): Set<string>;
+    private conceptsOf;
     /** Words that appeared only in taught sentences with a feature, never in ones without it. */
     private markers;
     check(lang: string, text: string, intended: LangMeaning): SentenceCheck;

@@ -20,7 +20,7 @@ export interface Facts {
     due?: number;
 }
 /** What an amount is worth, however it is grouped: 1,234.50, 1,23,456.00, 1 234,50, 1.234,56. */
-export declare function money(s: string): number;
+export declare function money(s: string, /** a currency is written with it: a dot before three digits groups ("EUR 1.234") */ withCurrency?: boolean): number;
 export declare function kindOf(d: Doc): Kind;
 /** A file's facts, worked out once while it is unchanged. */
 export declare function factsOf(d: Doc): Facts;
@@ -35,7 +35,9 @@ export interface Ask {
     kind?: Kind;
     party?: string;
     over?: number;
-    under?: number;
+    under?: number; /** "at least", "at most": the figure itself fits */
+    overIncl?: boolean;
+    underIncl?: boolean;
     span?: Span | null;
     sum: boolean; /** asks what is still owed, not what was billed */
     owed?: boolean;
@@ -45,8 +47,9 @@ export interface Ask {
 export declare function askOf(text: string, docs: Doc[], now?: Date, /** words that say what to do, not which files */ doing?: (w: string) => boolean): Ask | null;
 /** The words of a question about kinds, names and amounts that say something else. */
 export declare function restOf(text: string, party: string | undefined, span: Span | null): string[];
-/** Invoices that a receipt shows were paid: the same party, the same amount, a receipt dated on or after the
- *  invoice. A bill alone is never a payment; this is the receipt that says it was one. */
+/** Invoices that a receipt shows were paid: the same party (the whole name, not its first word), the same currency and
+ *  amount, a receipt dated from a day before the invoice to a year after it (an undated one never matches by amount),
+ *  the nearest such. A refund receipt pays nothing. A bill alone is never a payment. */
 export declare function settledBy(rows: {
     d: Doc;
     f: Facts;

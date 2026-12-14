@@ -1,10 +1,10 @@
-commit 61d2b3dbeb3f13051cad9d302f697c6117be9b13
+commit df7b9939e19812e178706f610ac06a120952104b
 MindBot pinned for LifeThrift's Ask.
 repo     github.com/adeeb111/MindBot
 version  1.1.0 (dist/mindbot/package.json)
-built    node ask/build.mjs <checkout>: build-lib -> public/ask/mindbot (424 files); site/chat-view, mind-view,
+built    node ask/build.mjs <checkout>: build-lib -> public/ask/mindbot (1015 files); site/chat-view, mind-view,
          mind-map + ask/main.ts -> public/ask/app.js; site/style.css -> public/ask/mindbot.css
-tree     sha256 of every file's sha256, sorted by path: 0cccf86ff6083705
+tree     sha256 of every file's sha256, sorted by path: 1f79b99b68b27132
          check: node ask/build.mjs --check
 options  createMindBot({ host, space: 'lifethrift', store: <the vault>, autoStudy: false, languages: ['en'] })
          no research engine, no model, no files: money questions go to Host.money (modules/ask).

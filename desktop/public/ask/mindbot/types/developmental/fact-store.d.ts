@@ -13,8 +13,9 @@ export declare class FactTableStore implements LocalStore {
     });
     /** Whether the snapshot's facts were moved into the table already. */
     moved(): boolean;
-    /** Moves facts kept the old way into the table, once (an engine the app made, opened before it was given the
-     *  table, or a snapshot from before the table). Whether this call moved them. */
+    /** Moves facts kept the old way into the table (an engine the app made, opened before it was given the table, or a
+     *  snapshot written by an older release, even after an earlier move: review 1, H2-23). Facts the table holds already
+     *  stay as the table has them. Whether this call moved any. */
     adopt(facts: readonly Fact[]): boolean;
     load(): Promise<Snapshot | null>;
     save(next: Snapshot): Promise<void>;

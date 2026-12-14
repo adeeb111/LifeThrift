@@ -34,7 +34,6 @@ export interface Turn {
     waiting?: 'which' | 'keep' | 'wipe' | 'confirm';
 }
 export declare function asks(text: string): boolean;
-/** A yes-or-no question: it opens with a verb that asks */
 export declare function yesNo(text: string): boolean;
 /** The greeting a message opens with, and what follows it ("hi, what is the rent?") */
 export declare function greetingOf(text: string): {
@@ -43,37 +42,44 @@ export declare function greetingOf(text: string): {
 } | null;
 /** A greeting and nothing else ("hello", "hi there!") */
 export declare function onlyGreeting(text: string): boolean;
-/** A sentence that teaches (a condition, a cause, a rule for every one, an order to remember) */
 export declare function teaches(text: string): boolean;
 /** A problem said as a statement ("teams calls keep freezing", "my disk is full", "no internet but wifi says
  *  connected"): a request for help, never something to keep as a fact or a lesson. A sentence that teaches is not one. */
 export declare function problem(text: string): boolean;
 export declare function askedToDo(text: string): boolean;
+/** A sum said as a story: two numbers or more and what's left, each one's share, the whole, or a part of one ("I had
+ *  1200, spent 345 on groceries, whats left", "split an 84 dollar dinner three ways", "a twenty percent tip on 65",
+ *  "divide 1000 by 8") */
+export declare function wordProblem(text: string): boolean;
 /** A sum, said as one ("17 * 23", "what is 4 plus 9", "20% of 340") */
 export declare function sumShaped(text: string): boolean;
-/** The language a message is in when it is clearly not English and written in Latin letters ('es', 'fr', 'pt', 'de',
- *  'it'), else null. Clear means most of its words: one borrowed word is still English. */
+/** The language a text's letters say ('latin' for Latin letters), or null when no script has half its letters. */
+export declare function scriptLanguage(text: string): string | null;
+/** Which Latin-script language the words are, by their everyday small words, or null (English or can't tell). */
 export declare function notEnglish(text: string): string | null;
-/** The message's language by its script, or by its words when written in Latin letters; null for English */
+/** The language a message is written in, or null for English or when it can't tell. */
 export declare function languageOf(text: string): string | null;
 /** What is asked, about what, of one or of a set */
 export declare function frameOf(text: string, question?: boolean): TurnFrame;
-/** The turn record for a message. `ctx` holds the question before and what MindBot is waiting on. */
 export declare function triage(text: string, ctx?: {
     prev?: string;
     waiting?: Turn['waiting'];
 }): Turn;
-/** Starts a turn: reads it once, for every module to read back with turnNow() */
+/** Starts a turn: reads it once, for every module to read back with turnNow(). `waiting`: what MindBot is waiting on
+ *  (waiting.ts waitingOn). */
 export declare function beginTurn(text: string, ctx?: {
     prev?: string;
     waiting?: Turn['waiting'];
 }): Turn;
+/** The words the turn is read from, once spelling is read as meant (plain.ts): the record is made again from them, so
+ *  every lane reads one record, found by the words as typed or as read (H4-9). */
+export declare function readAs(text: string): void;
 /** The turn being answered, or a reading of this text when no turn is open (a test calling a module directly) */
 export declare function turnNow(text?: string): Turn;
-/** The one gate for keeping something lasting (docs/ARCHITECTURE.md G): only telling and teaching keep. A turn that
- *  is small talk, a sum, a question, a problem or a request keeps nothing; a command keeps only when it is about you
- *  ("call me Sam", "set my birthday to Oct 22"). Outside a turn (an app or a test calling a store) it is the caller's
- *  word. What is already known is the store's to merge (one fact kept once). */
+/** The one gate for keeping something lasting (docs/ARCHITECTURE.md G): only telling, teaching and a reply keep. Small
+ *  talk, a sum, a question (with or without its "?"), a problem or a request keeps nothing; a command keeps only when
+ *  it sets something about you ("call me Sam", "set my birthday to Oct 22"), never "send me the report" (H4-1).
+ *  Outside a turn (an app or a test calling a store) it is the caller's word. */
 export declare function mayKeep(text?: string): boolean;
 export declare function endTurn(): void;
 export declare const WAITING_KEYS: Partial<Record<NonNullable<Turn['waiting']>, string>>;

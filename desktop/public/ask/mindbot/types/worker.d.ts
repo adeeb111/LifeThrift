@@ -11,6 +11,8 @@ export interface StudyJob {
     allowRemote: boolean;
     agreement?: number;
 }
+/** Whether a module URL is this module's own chunk ("worker.js", "worker-<hash>.js"). */
+export declare const ownChunk: (url: string) => boolean;
 /** The module URL a worker can load to reach workerMain (this module, built: its own chunk of the bundle, so the
  *  worker loads only what study needs), or null when study must stay in this thread: not Node, or MindBot running
  *  from TypeScript sources. */
@@ -27,6 +29,7 @@ export declare function studyInWorker(o: {
         softMb: number;
         hardMb: number;
     };
+    ms?: number;
 }): Promise<SliceReport[]>;
 /** Inside the worker: studies the slices the main thread asked for, keeping everything in the main thread's store,
  *  and posts the reports back. The worker imports this module and calls it. */

@@ -1,5 +1,5 @@
 import { type Doc, type Corpus, type Passage } from './find.js';
-import type { KeptStore } from './space.js';
+import { type KeptStore } from './space.js';
 import { type Admit } from './lifecycle.js';
 export { idbPages } from './developmental/browser-store.js';
 /** Where the index keeps its pages. `write` applies every change at once (null deletes), in one transaction where
@@ -13,7 +13,9 @@ export interface PageStore {
 export declare function memoryPages(): PageStore & {
     size(): number;
 };
-/** Pages in a store an app already gave MindBot (createMindBot({ store })), under a prefix. */
+/** Pages in a store an app already gave MindBot (createMindBot({ store })), under a prefix: by default the current
+ *  namespace's ("mindbot.folder." for the default one), so two MindBots sharing a store keep two indexes (review 1,
+ *  T15-1). */
 export declare function keptPages(store: KeptStore, prefix?: string): PageStore;
 /** The knowledge lifecycle a MindBot puts on the folder index it was given (createMindBot({ folder }), lifecycle.ts):
  *  each file added is admitted with its content hash first. A forgotten file (or one under a forgotten folder) is

@@ -2,7 +2,8 @@ export type ProseClaim = {
     subject: string;
     relation: "is-a" | "has" | "uses" | "part-of" | "located-in" | "defined-as";
     object: string;
-    negative: boolean;
+    negative: boolean; /** said in the past ("was", "were"): held once, not said to hold now */
+    past?: boolean;
     doc: string;
     revision: string;
     sentence: number; /** which part of the document (a page, a line) the sentence is in, when it was read part by part */

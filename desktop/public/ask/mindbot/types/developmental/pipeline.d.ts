@@ -40,6 +40,7 @@ export declare class StudyPipeline {
         meaning: import("./mir.js").Meaning;
         span: string;
     }[];
+    /** Forgets a book and the revisions it was studied at, so studying it again later is new study, not reuse. */
     forget(id: string): boolean;
     answer(q: Question): {
         state: "candidate" | "conflicting";

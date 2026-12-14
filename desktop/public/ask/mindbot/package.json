@@ -12,11 +12,17 @@
       "types": "./node.d.ts",
       "default": "./node.js"
     },
-    "./sdk": "./sdk.js",
+    "./sdk": {
+      "types": "./sdk.d.ts",
+      "default": "./sdk.js"
+    },
     "./folder": {
       "types": "./folder.d.ts",
       "default": "./folder.js"
+    },
+    "./ocr": {
+      "types": "./ocr.d.ts",
+      "default": "./ocr.js"
     }
-  },
-  "sideEffects": false
+  }
 }

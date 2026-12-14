@@ -8,4 +8,5 @@ export type Reading = {
 export declare function readCurriculum(text: string, curriculum: string): {
     readings: Reading[];
     unresolved: number;
+    cut: boolean;
 };

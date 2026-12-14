@@ -23,6 +23,18 @@ export declare const LEDGER_KEY = "life.sources";
 export declare function hashText(units: readonly {
     text: string;
 }[] | string): string;
+/** A document's version, by its content (review 1, H1-4/H1-16): what every store compares to tell an edit. A date or
+ *  a length that stays the same never hides an edit, and a date that changes with the same text is not one. */
+export declare function docVersion(d: {
+    rev?: string;
+    modified?: number;
+    units: readonly {
+        text: string;
+    }[];
+}): string;
+/** A source's identity (review 1, H1-14): a Windows path ("C:\\Docs\\a.txt", or any with a backslash) is the same file
+ *  in any case and with either separator; any other path is itself (on Linux, A.txt and a.txt are two files). */
+export declare function sourceKey(path: string): string;
 /** Whether a path is the folder or under it ('/' or '\' after it). */
 export declare function under(path: string, folder: string): boolean;
 /** A stage read only part of a document (a size, time or memory cap): `n` of `m` characters. */

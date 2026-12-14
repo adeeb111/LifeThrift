@@ -28,13 +28,15 @@ export declare const cite: (p: {
 /** Ask's reply to a message. First what is about you, not your files, in Ask's one voice (talk.ts, voice.ts): a crisis,
  *  what you tell it ("call me Adeeb", "on Oct 22 wish me…", "when a file is done say…"), small talk and feelings, what
  *  it learned from your files. Then the answer, with a greeting back or a kind word before it when the message had one. */
-export declare const LAST_CITES = "chat.cites", LAST_CALC = "chat.calc", TOPIC = "chat.topic", WIPE = "chat.wipe";
+export declare const LAST_FROM = "chat.from", LAST_CITES = "chat.cites", LAST_CALC = "chat.calc", TOPIC = "chat.topic", WIPE = "chat.wipe";
 export declare const sess: {
     get: (k: string) => string | null;
     set: (k: string, v: string) => void;
 };
 export declare const FILES_WAIT_MS = 4000;
 export declare function indexedFiles(src: Sources): Promise<number>;
+/** The whole question a turn was read as, from its steps (a follow-up or a correction made whole), or undefined. */
+export declare const readAs: (why: string[]) => string | undefined;
 export declare function respond(text: string, given: Sources): Promise<Reply>;
 export declare function respondGuarded(text: string, given: Sources): Promise<Reply>;
 export declare const FIXING: RegExp;

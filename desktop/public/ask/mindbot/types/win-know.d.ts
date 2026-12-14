@@ -1,6 +1,5 @@
 /** term → [plain meaning, other names people use]. One or two sentences each. */
 export declare const WIN_TERMS: Record<string, [string, string[]]>;
-/** The Windows term a word or phrase names, or null. */
 export declare const winTermOf: (w: string) => string | null;
 /** Win32 error codes Windows shows most (winerror.h), in plain words, with the first thing to try. */
 export declare const WIN32: Record<number, string>;

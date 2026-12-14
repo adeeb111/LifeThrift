@@ -5,4 +5,5 @@ export declare function resolveIdentity(facts: readonly Fact[], scope: string, l
         entities: string[];
         evidence: EvidenceRef[];
     }[];
+    excluded: string[];
 };

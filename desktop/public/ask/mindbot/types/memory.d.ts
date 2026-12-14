@@ -34,6 +34,8 @@ export declare const RAM_BUDGET: {
     meaning: number;
 };
 export declare const read: <T>(p: Part) => T[];
+/** Whether a part could not be read the last time (it is not saved over until it can be). */
+export declare const unreadable: (p: Part) => boolean;
 /** Saves a part, compacted under its budget. Returns false (and saves nothing) when a part only you remove from would
  *  go over: the glossary or pinned answers. */
 export declare function store(p: Part, list: unknown[]): boolean;
@@ -46,7 +48,8 @@ export declare function usage(): {
 export declare function clearPart(p: Part): void;
 export declare const glossary: () => Glossed[];
 export declare function teach(term: string, means: string): boolean;
-export declare function unteach(term: string): void;
+/** Takes a word away; false when that could not be written. */
+export declare function unteach(term: string): boolean;
 /** A question with your words spelled out: "PO total" also searches "purchase order total". */
 export declare function spelledOut(text: string): string;
 /** "PO means purchase order", "remember that PO means purchase order", "by PO I mean purchase order", "when I say PO
@@ -63,7 +66,9 @@ export declare class Capped<V> {
     private used;
     constructor(budget: number, cost: (v: V) => number);
     get(k: string): V | undefined;
-    set(k: string, v: V): void;
+    /** Keeps a value; false when it is bigger than the whole budget (then not kept, and the rest stays). */
+    set(k: string, v: V): boolean;
+    private trim;
     get bytes(): number;
     clear(): void;
     /** A new budget (the memory governor lowers it under pressure, modes.ts); what is over it goes, oldest first. */

@@ -18,6 +18,11 @@ export interface Collection {
     evidence?: boolean;
     items: Scene[];
 }
+/** One spelling for a path: slashes forward, no doubled slashes, no "." segments, ".." resolved, and case folded
+ *  (Windows and macOS file names ignore case; folding refuses more, never less). Symbolic links can't be seen from
+ *  here: the host's own refusal on the real files covers those. */
+export declare function pathKey(path: string): string;
+/** Whether a path names an Evidence original, however it is spelled; a relative path matches an original it ends. */
 export declare const isEvidence: (path: string) => boolean;
 /** A collection's saved list as documents to index: the text already read, never read again. */
 export declare function sceneDocs(folder: string, c: Collection): Doc[];

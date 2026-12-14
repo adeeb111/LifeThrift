@@ -10,7 +10,8 @@ export declare const epoch: (kind: Kind) => string;
 export declare const relHead: (rel: string) => string;
 /** The page an item is kept in: by kind, then its subject and the head of its relation. */
 export declare const pageOf: (kind: Kind, s: string, rel: string) => string;
-/** Whether an item with this id is kept (one page read). */
+/** Pages that could not be read and were moved aside (mem.v2.damaged.*), kept for recovery. */
+export declare const damaged: () => string[];
 export declare const has: (kind: Kind, it: Pick<Item, 's' | 'rel' | 'id'>) => boolean;
 /** The items of one subject and relation head (one page read). */
 export declare function find(kind: Kind, s: string, rel: string): Item[];

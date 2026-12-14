@@ -131,6 +131,11 @@ export declare class MindBotV2 {
     open(): Promise<void>;
     private validate;
     private change;
+    /** Sources named package.* are written only by the package installer (package.ts), so installed state cannot be
+        forged by a fact (H8-125). */
+    private installer;
+    installing<T>(fn: () => Promise<T>): Promise<T>;
+    private reserved;
     study(facts: Fact[]): Promise<void>;
     private removeSource;
     replaceSource(revision: SourceRevision, facts: Fact[], meanings?: SemanticRecord[], curriculumItem?: string, clauses?: ClauseRecord[]): Promise<void>;
@@ -143,7 +148,8 @@ export declare class MindBotV2 {
     /** Every source anything is known from now (facts, meanings, clauses, language evidence). */
     sources(): string[];
     private purge;
-    /** A copy of everything learned, with a checksum, for backup or moving to another device. */
+    /** A copy of everything learned, with a checksum, for backup or moving to another device. The checksum finds
+     *  damage, not tampering: it is not a signature, so a backup is trusted as much as wherever it was kept. */
     exportMemory(): {
         format: "mindbot-memory";
         version: 1;
@@ -222,14 +228,19 @@ export declare class MindBotV2 {
     readMeanings(source: string): SemanticRecord[];
     assessSource(scope: string, authority: string, since: number, cases: Parameters<typeof assessCalibration>[0]): {
         total: number;
+        duplicates: number;
         abstained: number;
+        noConfidence: number;
         coverage: number;
         brier: number | null;
+        brierAll: number;
+        ece: number | null;
         reliability: {
             lower: number;
             count: number;
             accuracy: number;
             meanConfidence: number;
+            sparse: boolean;
         }[];
     };
     inspectOrigins(a: Atom, scope?: string): {
@@ -273,6 +284,7 @@ export declare class MindBotV2 {
             entities: string[];
             evidence: EvidenceRef[];
         }[];
+        excluded: string[];
     };
     describeConcept(category: string, scope: string): {
         property: string;
@@ -471,6 +483,7 @@ export declare class MindBotV2 {
                 via?: string;
             }[];
             identified: ReturnType<import("./language.js").LanguageModel["identify"]>;
+            minority?: LangMeaning[];
         };
     } | {
         state: string;
@@ -487,6 +500,7 @@ export declare class MindBotV2 {
                 via?: string;
             }[];
             identified: ReturnType<import("./language.js").LanguageModel["identify"]>;
+            minority?: LangMeaning[];
         };
         report: {
             state: string;

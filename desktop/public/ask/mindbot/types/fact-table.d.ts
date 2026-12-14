@@ -29,7 +29,10 @@ export declare class FactTable {
     private index;
     /** Moves with every write, from any reader of the same namespace. */
     gen(): number;
+    private aside;
     private page;
+    /** Pages that could not be read and were moved aside, kept for recovery. */
+    damaged(): string[];
     private write;
     private pages;
     /** How many rows (of one engine, or all). Reads the index only. */

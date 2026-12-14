@@ -38,8 +38,11 @@ export declare function validateProcedure(p: unknown): asserts p is Procedure;
 /** Shortest list of steps that reaches the goal from the start, using each step's preconditions and effects.
     Forbidden steps are never planned. Returns null when there is no route within the budget. */
 export declare function plan(proc: Procedure, start: Set<string>, goal: Cond[], maxDepth?: number, budget?: number): string[] | null;
-/** Runs a procedure from its first step, following branches, until it ends, a step fails its check, or it is stopped. */
-export declare function execute(proc: Procedure, hooks: Hooks, options?: {
+/** Runs a procedure from its first step, following branches, until it ends, a step fails its check, or it is stopped.
+ *  The procedure is copied and frozen when the run starts, so a hook can't change a step (forbidden to none) during
+ *  it. Preconditions are read again after a confirmation, since the world can change while the host asks. A hook
+ *  that throws ends the run with a "failed" log entry. */
+export declare function execute(input: Procedure, hooks: Hooks, options?: {
     from?: string;
     maxSteps?: number;
     signal?: AbortSignal;

@@ -42,6 +42,8 @@ export declare class ModeState {
     reset(): void;
     /** A MindBot let go for good (no longer counted). */
     close(): void;
+    /** Counted again (MindBot.turnOn after turnOff) */
+    open(): void;
 }
 /** Where the shared state is now (read-only). */
 export declare const modeInfo: () => ModeInfo;

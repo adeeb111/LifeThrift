@@ -1,5 +1,9 @@
-/** Loads the table once (about 230 KB). A failure leaves it empty: sentences are then read as they are said. */
-export declare function loadFrames(): Promise<void>;
+/** Loads the table for these words' verbs (every page when none are named). A failure leaves a page empty: sentences
+ *  are then read as they are said. */
+export declare function loadFrames(words?: Iterable<string>): Promise<void>;
+/** The table's pages for every word of these texts */
+export declare function loadFramesFor(...texts: string[]): Promise<void>;
+export declare const frameMisses: () => string[];
 export declare const framesReady: () => boolean;
 /** One sense of a verb: the situation it names, how often FrameNet saw it, and which slot says which role. */
 export interface Sense {
@@ -30,7 +34,6 @@ export interface Clause {
 export declare function sayOneWay(c: Clause): Clause | null;
 /** A verb's irregular past ("lend": "lent"), or null. */
 export declare function pastOf(verb: string): string | null;
-/** The verb an irregular past is the past of ("lent": "lend"), or null. */
 export declare function baseOfPast(form: string): string | null;
 /** What usually holds after a situation (a later stage of the same scenario: hired, then employed), and which of its
  *  roles each of the situation's roles becomes there. */

@@ -32,15 +32,16 @@ export declare const tr: (en: string) => string;
 /** The name of a language Ask has. */
 export declare const nameOf: (code: string) => string;
 export declare const has: (code: string) => boolean;
-/** The language a message is written in, when its letters say so (most of its letters in that script). */
+/** The language a message is written in, when its letters say so (most of its letters in that script; a script
+ *  several languages share is split by their own letters, in turn.ts). */
 export declare function scriptOf(text: string): {
     code: string;
     name: string;
 } | null;
 /** A language's English name ("fr" is "French"); the code itself when it isn't one known here. */
 export declare const englishName: (code: string) => string;
-/** The language a message is plainly written in: by its script (scriptOf), else by its small words for the Latin
- *  languages above. Null when it can't tell, which includes English. */
+/** The language a message is plainly written in (turn.ts, the same reading triage makes). Null when it
+ *  can't tell, which includes English. */
 export declare function languageOf(text: string): {
     code: string;
     name: string;

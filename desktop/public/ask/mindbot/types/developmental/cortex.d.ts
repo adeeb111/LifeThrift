@@ -38,5 +38,13 @@ export declare class Cortex {
         unresolved: number;
         item: string;
     } | undefined>;
+    /** Lets an item that failed three times be tried again (after the host fixed what made it fail). */
+    retry(id: string): boolean;
+    /** Items that can never come up, and why: a prerequisite that is not in the queue, a loop of prerequisites, or three
+     *  failed attempts. Said, never left silent (review 1, H8-78). */
+    blocked(): {
+        id: string;
+        why: "missing-prerequisite" | "cycle" | "failed";
+    }[];
 }
 export {};

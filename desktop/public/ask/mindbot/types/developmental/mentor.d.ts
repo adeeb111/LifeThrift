@@ -7,6 +7,8 @@ export type Teacher = {
     id: string;
     location: "local" | "remote";
     costPerQuestion: number;
+    /** who stands behind it (an endpoint, a model): teachers with the same provider agree as one */
+    provider?: string;
     ask: (question: Atom, signal: AbortSignal) => Promise<Claim[]>;
 };
 export type DeskPolicy = {
@@ -39,7 +41,9 @@ export declare class MentorDesk {
             ok: boolean;
         }[];
     };
-    /** Asks the teachers that the budget allows, checks every answer, and says which claims were accepted. */
+    /** Asks the teachers that the budget allows, checks every answer, and says which claims were accepted. The budget
+     *  is reserved cheapest first, then the chosen teachers are asked together, so the whole consult takes at most one
+     *  timeout, not one per teacher. A `known` that throws leaves a claim pending, never accepted. */
     consult(question: Atom, known: Known, signal?: AbortSignal): Promise<Verdict[]>;
 }
 type Row = {

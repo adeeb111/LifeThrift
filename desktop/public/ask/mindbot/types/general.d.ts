@@ -15,15 +15,25 @@ export interface GeneralIndex {
     digests: Record<string, string>;
     titles: [string, string, string, string][];
     facts: string;
+    notes?: Record<string, string>;
 }
-/** The slim index made from a V2 mind with the packages installed (the generator and its test). */
-export declare function indexOf(mind: MindBotV2, pkgs: {
+/** Package facts with a note (T6-15), by the id the fact has once installed ("package.<id>.<fact id>"). */
+type Noted = {
     package: {
         id: string;
+        facts?: {
+            id: string;
+            note?: string;
+        }[];
+    };
+};
+/** The slim index made from a V2 mind with the packages installed (the generator and its test). */
+export declare function indexOf(mind: MindBotV2, pkgs: (Noted & {
+    package: {
         title: string;
         domain: string;
     };
-}[], digests: Record<string, string>): GeneralIndex;
+})[], digests: Record<string, string>): GeneralIndex;
 /** The facts the slim index holds, in the V2 mind's order (its test). */
 export declare function readIndex(ix: GeneralIndex): Fact[];
 /** The packages pinned in education/manifest.json that hold facts. */
