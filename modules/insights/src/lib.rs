@@ -121,21 +121,17 @@ pub fn cash_forecast(v: &Vault, today: NaiveDate, days: i64, currency: Currency)
         if r.latest.currency != currency {
             continue;
         }
-        let mut d = r.next_expected;
-        while d <= end {
+        for d in lt_money::repeats_through(r.next_expected, r.cadence_days, end) {
             let on = d.max(today);
             let dup = known.iter().any(|(kd, ka)| *ka == r.typical.minor && (*kd - on).num_days().abs() <= 5);
             if !dup {
                 *events.entry(on).or_default() -= r.typical.minor;
             }
-            d += Duration::days(r.cadence_days.max(1));
         }
     }
     for inc in lt_money::spending::recurring_income(v, today, currency)? {
-        let mut d = inc.next_expected;
-        while d <= end {
+        for d in lt_money::repeats_through(inc.next_expected, inc.cadence_days, end) {
             *events.entry(d.max(today)).or_default() += inc.typical.minor;
-            d += Duration::days(inc.cadence_days.max(1));
         }
     }
     let owed_on_cards: i64 = lt_money::account_balances(v, today)?
@@ -308,25 +304,21 @@ pub fn pace(v: &Vault, today: NaiveDate, currency: Currency) -> Result<Pace> {
     let recurring = lt_money::recurring_charges(v, 400, today)?;
     let sub_names: Vec<String> = recurring.iter().map(|r| merchant_name(&r.counterparty)).collect();
     for r in recurring.iter().filter(|r| r.latest.currency == currency) {
-        let mut d = r.next_expected;
-        while d <= end {
+        for d in lt_money::repeats_through(r.next_expected, r.cadence_days, end) {
             // A charge that was expected already but hasn't shown up yet still counts.
             if !known.iter().any(|(kd, ka)| *ka == r.typical.minor && (*kd - d.max(today)).num_days().abs() <= 5) {
                 bills_left += r.typical.minor;
             }
-            d += Duration::days(r.cadence_days.max(1));
         }
     }
 
     // Income still expected this month.
     let mut income_expected = 0i64;
     for inc in recurring_income(v, today, currency)? {
-        let mut d = inc.next_expected;
-        while d <= end {
+        for d in lt_money::repeats_through(inc.next_expected, inc.cadence_days, end) {
             if d > today {
                 income_expected += inc.typical.minor;
             }
-            d += Duration::days(inc.cadence_days.max(1));
         }
     }
 
@@ -401,12 +393,10 @@ pub fn pace(v: &Vault, today: NaiveDate, currency: Currency) -> Result<Pace> {
             *income_by_day.entry(parse_date(&d).day()).or_default() += a;
         }
         for inc in recurring_income(v, today, currency)? {
-            let mut d = inc.next_expected;
-            while d <= end {
+            for d in lt_money::repeats_through(inc.next_expected, inc.cadence_days, end) {
                 if d > today {
                     *income_by_day.entry(d.day()).or_default() += inc.typical.minor;
                 }
-                d += Duration::days(inc.cadence_days.max(1));
             }
         }
     }

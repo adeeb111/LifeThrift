@@ -166,6 +166,36 @@ fn a_yearly_plan_is_found_from_two_charges() {
 }
 
 #[test]
+fn a_yearly_plan_is_found_with_the_usual_lookback_and_monthly_ones_keep_their_day() {
+    let mut v = vault();
+    account(&mut v, "chq", AccountKind::Chequing);
+    let mut rows = vec![
+        // every March: the last two are 635 and 270 days back, so a 400-day look holds only one of them
+        txn("2024-03-18", -8999, "SAMPLE ANTIVIRUS YEARLY PLAN", "a1"),
+        txn("2025-03-18", -8999, "SAMPLE ANTIVIRUS YEARLY PLAN", "a2"),
+        txn("2026-03-18", -8999, "SAMPLE ANTIVIRUS YEARLY PLAN", "a3"),
+    ];
+    // a gym paid monthly until mid 2025, then stopped: not a bill now
+    for (i, m) in ["2025-01-05", "2025-02-05", "2025-03-05", "2025-04-05", "2025-05-05"].iter().enumerate() {
+        rows.push(txn(m, -4000, "EXAMPLE GYM", &format!("g{i}")));
+    }
+    // rent on the 1st: next is Jan 1, not 30 days after Dec 1
+    for (i, m) in ["2026-09-01", "2026-10-01", "2026-11-01", "2026-12-01"].iter().enumerate() {
+        rows.push(txn(m, -185000, "RENT PAYMENT SAMPLE PROPERTY", &format!("r{i}")));
+    }
+    v.execute(MoneyCmd::ImportTransactions { account_id: "chq".into(), rows, source_kind: "csv".into(), batch_id: "b1".into(), statement: None, skipped_locked: 0 }.into_command()).unwrap();
+    let today = d("2026-12-13");
+    let r = lt_money::recurring_charges(&v, 400, today).unwrap();
+    let names: Vec<_> = r.iter().map(|x| (x.counterparty.as_str(), x.next_expected)).collect();
+    assert!(names.iter().any(|(n, d0)| n.to_lowercase().contains("antivirus") && *d0 == d("2027-03-18")), "{names:?}");
+    assert!(!names.iter().any(|(n, _)| n.to_lowercase().contains("gym")), "{names:?}");
+    assert!(names.iter().any(|(n, d0)| n.to_lowercase().contains("rent") && *d0 == d("2027-01-01")), "{names:?}");
+    // so the rest of December holds no rent
+    let a = lt_money::goals::available(&v, today, lt_core::Currency::CAD).unwrap();
+    assert_eq!(a.bills_due.minor, 0);
+}
+
+#[test]
 fn a_habit_isnt_a_double_charge() {
     let mut v = vault();
     account(&mut v, "visa", AccountKind::CreditCard);
@@ -510,6 +540,16 @@ fn transfers_are_not_bank_fees() {
     assert_eq!(lt_money::bank_type_category("INTERAC E-TRANSFER SENT JANE", false), None.or(lt_money::bank_type_category("INTERAC E-TRANSFER SENT JANE", false)).filter(|c| *c != "Fees"));
     assert_ne!(lt_money::bank_type_category("TRANSFER TO SAVINGS", false), Some("Fees"));
     assert_eq!(lt_money::bank_type_category("NSF CHARGE", false), Some("Fees"));
+}
+
+#[test]
+fn money_moved_between_your_own_accounts_is_a_transfer() {
+    for line in ["TRANSFER TO SAVINGS", "TRANSFER FROM SAVINGS 1234", "TFR TO CHQ", "INTERNET TRANSFER 000123", "ONLINE TRANSFER TO SAV"] {
+        assert_eq!(lt_money::bank_type_category(line, false), Some("Transfer"), "{line}");
+    }
+    for line in ["INTERAC E-TRANSFER SENT A SAMPLE", "E-TRANSFER SENT A. SAMPLE", "REMITLY TRANSFER", "WISE TRANSFER"] {
+        assert_ne!(lt_money::bank_type_category(line, false), Some("Transfer"), "{line}");
+    }
 }
 
 #[test]

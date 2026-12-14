@@ -274,7 +274,7 @@ pub fn recurring_income(v: &Vault, today: NaiveDate, cur: Currency) -> Result<Ve
             continue;
         }
         let last = list.last().map(|x| x.0).unwrap_or(today);
-        out.push(RecurringIncome { payee: merchant_name(&payee), typical: Money::from_minor(typical, cur), cadence_days: gap, next_expected: last + Duration::days(gap), occurrences: list.len() });
+        out.push(RecurringIncome { payee: merchant_name(&payee), typical: Money::from_minor(typical, cur), cadence_days: gap, next_expected: crate::calc::repeat_on(last, gap, 1), occurrences: list.len() });
     }
     out.sort_by(|a, b| b.typical.minor.cmp(&a.typical.minor));
     Ok(out)

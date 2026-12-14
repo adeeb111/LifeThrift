@@ -1,4 +1,5 @@
-/* Ask: MindBot's own screens (Chat, Memory, Academy) in LifeThrift's Ask page, as a frame.
+/* Ask: MindBot's own screens (Chat, Memory) in LifeThrift's Ask page, as a frame. No Academy: its school subjects (English,
+   Geography…) have no place in a money app, and studying would only cost CPU (public/ask/index.html has no tab for it).
    The screens are MindBot's site/chat-view.ts, mind-view.ts and mind-map.ts at the pinned commit, unchanged; this file
    only joins them to LifeThrift (host.ts). Built into public/ask/app.js by ask/build.mjs. Never edit app.js. */
 // @ts-nocheck: built by esbuild against the pinned package, not by the app's tsc

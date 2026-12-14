@@ -120,12 +120,10 @@ pub fn available(v: &Vault, today: NaiveDate, c: Currency) -> Result<Available> 
     };
     let mut repeats = 0i64;
     for r in crate::calc::recurring_charges(v, 400, today)?.into_iter().filter(|r| r.typical.currency == c) {
-        let mut d = r.next_expected;
-        while d <= end {
+        for d in crate::calc::repeats_through(r.next_expected, r.cadence_days, end) {
             if !tracked.iter().any(|(td, ta)| *ta == r.typical.minor && (*td - d.max(today)).num_days().abs() <= 5) {
                 repeats += r.typical.minor;
             }
-            d += chrono::Duration::days(r.cadence_days.max(1));
         }
     }
     let bills_due = bills_due + repeats;

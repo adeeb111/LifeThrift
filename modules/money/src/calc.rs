@@ -232,6 +232,9 @@ fn kind_from(s: &str) -> AccountKind {
             r
         };
         let from = today - Duration::days(lookback_days);
+        // A yearly plan shows twice only in two years of records: those are read further back (one still charged in
+        // the stretch asked); everything else from the stretch asked only, so a bill that stopped long ago stays gone.
+        let from_yearly = today - Duration::days(lookback_days.max(800));
         let mut st = v.conn().prepare(
             "SELECT LOWER(TRIM(counterparty)), posted_on, amount_minor, currency FROM txn
              WHERE status!='void' AND amount_minor<0 AND transfer_group IS NULL AND counterparty IS NOT NULL
@@ -239,44 +242,22 @@ fn kind_from(s: &str) -> AccountKind {
                AND posted_on>=?1 ORDER BY 1, 2",
         )?;
         let rows: Vec<(String, String, i64, String)> = st
-            .query_map(params![from.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map(params![from_yearly.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
         let mut groups: HashMap<String, Vec<(NaiveDate, i64, String)>> = HashMap::new();
         for (cp, d, a, c) in rows {
             groups.entry(crate::merchants::clean_name(&cp)).or_default().push((parse_date(d), -a, c));
         }
         let mut out = vec![];
-        for (payee, mut list) in groups {
-            if list.len() < 2 {
-                continue;
-            }
+        for (payee, mut all) in groups {
             // Rows came sorted by raw text; "GYM 1111" and "GYM 2222" interleave by date.
-            list.sort_by_key(|x| x.0);
-            let gaps: Vec<i64> = list.windows(2).map(|w| (w[1].0 - w[0].0).num_days()).collect();
-            // Two charges are enough only a year apart: a yearly plan has just two in two years of records, and
-            // would otherwise never be found (so no heads-up before it renews).
-            if list.len() == 2 && !(350..=380).contains(&gaps[0]) {
-                continue;
-            }
-            let mut sorted = gaps.clone();
-            sorted.sort();
-            let median = sorted[sorted.len() / 2];
-            if !(6..=400).contains(&median) {
-                continue;
-            }
-            let steady = gaps.iter().filter(|g| (**g - median).abs() <= (median / 5).max(3)).count();
-            if steady * 10 < gaps.len() * 7 {
-                continue;
-            }
-            let mut amts: Vec<i64> = list.iter().map(|x| x.1).collect();
-            amts.sort();
-            let typical = amts[amts.len() / 2];
-            // A bill costs about the same each time; a grocery store doesn't. Most charges
-            // must be within 15% (or $2) of the usual amount to count as repeating.
-            let near = amts.iter().filter(|a| (**a - typical).abs() <= (typical.abs() * 15 / 100).max(200)).count();
-            if near * 10 < amts.len() * 7 {
-                continue;
-            }
+            all.sort_by_key(|x| x.0);
+            let recent: Vec<_> = all.iter().filter(|x| x.0 >= from).cloned().collect();
+            let found = steady_repeat(&recent).map(|s| (s, recent)).or_else(|| {
+                let yearly = steady_repeat(&all).filter(|(median, _)| (350..=380).contains(median));
+                yearly.filter(|_| all.last().is_some_and(|l| l.0 >= from)).map(|s| (s, all.clone()))
+            });
+            let Some(((median, typical), list)) = found else { continue };
             let n = list.len();
             let cur = Currency::new(&list[n - 1].2)?;
             out.push(Recurring {
@@ -284,7 +265,7 @@ fn kind_from(s: &str) -> AccountKind {
                 typical: Money::from_minor(typical, cur),
                 latest: Money::from_minor(list[n - 1].1, cur),
                 cadence_days: median,
-                next_expected: list[n - 1].0 + Duration::days(median),
+                next_expected: crate::calc::repeat_on(list[n - 1].0, median, 1),
                 occurrences: n,
                 change_minor: list[n - 1].1 - list[n - 2].1,
                 state: states.get(&payee.to_lowercase()).cloned().unwrap_or_else(|| "active".into()),
@@ -294,6 +275,64 @@ fn kind_from(s: &str) -> AccountKind {
         Ok(out)
     }
 
+    /// Charges to one payee, oldest first, that repeat: a steady gap (its median) and about the same amount each time
+    /// (the usual one). None when they don't.
+    fn steady_repeat(list: &[(NaiveDate, i64, String)]) -> Option<(i64, i64)> {
+        if list.len() < 2 {
+            return None;
+        }
+        let gaps: Vec<i64> = list.windows(2).map(|w| (w[1].0 - w[0].0).num_days()).collect();
+        // Two charges are enough only a year apart: a yearly plan has just two in two years of records, and
+        // would otherwise never be found (so no heads-up before it renews).
+        if list.len() == 2 && !(350..=380).contains(&gaps[0]) {
+            return None;
+        }
+        let mut sorted = gaps.clone();
+        sorted.sort();
+        let median = sorted[sorted.len() / 2];
+        if !(6..=400).contains(&median) {
+            return None;
+        }
+        let steady = gaps.iter().filter(|g| (**g - median).abs() <= (median / 5).max(3)).count();
+        if steady * 10 < gaps.len() * 7 {
+            return None;
+        }
+        let mut amts: Vec<i64> = list.iter().map(|x| x.1).collect();
+        amts.sort();
+        let typical = amts[amts.len() / 2];
+        // A bill costs about the same each time; a grocery store doesn't. Most charges
+        // must be within 15% (or $2) of the usual amount to count as repeating.
+        let near = amts.iter().filter(|a| (**a - typical).abs() <= (typical.abs() * 15 / 100).max(200)).count();
+        if near * 10 < amts.len() * 7 {
+            return None;
+        }
+        Some((median, typical))
+    }
+
+
+/// The `k`th time a repeat that comes every `cadence_days` falls after `from` (k = 0 is `from` itself). A monthly
+/// one moves by calendar months, so rent on the 1st stays on the 1st (30 days on would put December's on the 31st);
+/// quarterly, half-yearly and yearly ones the same. Anything else moves by its days. Counted from `from` each time,
+/// so a charge on the 31st comes back to the 31st after a short month.
+pub fn repeat_on(from: NaiveDate, cadence_days: i64, k: u32) -> NaiveDate {
+    let months = match cadence_days {
+        27..=33 => 1,
+        85..=95 => 3,
+        175..=190 => 6,
+        350..=380 => 12,
+        _ => 0,
+    };
+    let by_days = || from + Duration::days(cadence_days.max(1) * k as i64);
+    if months == 0 {
+        return by_days();
+    }
+    from.checked_add_months(chrono::Months::new(months * k)).unwrap_or_else(by_days)
+}
+
+/// Every date a repeat falls on from `first` through `end`, in order (`first` included when it isn't after `end`).
+pub fn repeats_through(first: NaiveDate, cadence_days: i64, end: NaiveDate) -> impl Iterator<Item = NaiveDate> {
+    (0u32..).map(move |k| repeat_on(first, cadence_days, k)).take_while(move |d| *d <= end)
+}
 
 pub fn month_end(start: NaiveDate) -> NaiveDate {
     start
