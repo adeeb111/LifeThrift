@@ -12,6 +12,7 @@ The whole app in pictures: [Theory of Everything (PDF)](docs/LifeThrift-Theory-o
 - **Reads your files**: bank CSV / OFX / PDF statements, app screenshots, receipts (photo or PDF), saved emails (.eml, .mbox, Outlook .msg), broker CSVs. You check before anything is added.
 - **Groceries**: item prices across receipts, your own inflation.
 - **Canada tax** and a **retirement** plan, from your own numbers.
+- **Ask**: questions in plain words ("how much did I spend on coffee last month"), answered from your own records, offline.
 - **Phone**: a separate phone web app shows a locked summary and sends receipt photos back, through a folder your cloud app syncs.
 
 ## Promises
@@ -33,6 +34,9 @@ The whole app in pictures: [Theory of Everything (PDF)](docs/LifeThrift-Theory-o
 | `modules/insights` | Net worth, cash forecast, briefing, "why did I spend more", money found |
 | `modules/tax` | Canadian tax year, contribution room, refund estimate |
 | `modules/sim` | Retirement and what-if calculators |
+| `modules/invoice` | Invoices, saved as PDF |
+| `modules/desk` | Notes and to-do |
+| `modules/ask` | Answers money questions from your records, for the Ask page |
 | `crypto/`, `sync/` | Vault keys, recovery, the phone lock; device sync (switched off until rebuilt) |
 | `parsers/` | File readers, run as a separate `lt-parse` process |
 | `connectors/quotes` | Price services and market hours |
