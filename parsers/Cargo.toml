@@ -20,8 +20,8 @@ csv.workspace = true
 sha2.workspace = true
 hex.workspace = true
 regex = "1"
-lopdf = "0.34"
-pdf-extract = "0.7"
+lopdf = "0.42"
+pdf-extract = "0.12"
 mail-parser = "0.9"
 cfb = "0.10"
 # Already in the tree through lopdf: used to measure a PDF's streams before anything inflates them.
